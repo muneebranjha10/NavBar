@@ -60,9 +60,11 @@ public final class NavModule extends XposedModule {
                         Object target = chain.getThisObject();
                         if (target != null && target.getClass() == handle) {
                             View v = (View) target;
-                            watch(v);
-                            // Set the original drawing parameters; let SystemUI draw and animate.
-                            canvasGeometry(v);
+                            if (!observed.containsKey(v)) {
+                                watch(v);
+                                // Apply once; subsequent geometry changes are handled by layout callbacks.
+                                apply(v);
+                            }
                         }
                     } catch (Throwable error) { report(error); }
                     return chain.proceed();
