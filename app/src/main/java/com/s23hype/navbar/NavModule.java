@@ -23,7 +23,8 @@ public final class NavModule extends XposedModule {
     private boolean installed;
     private boolean loggedFailure;
     private Field radius, bottom, lightColor, darkColor;
-    private boolean samsungDrawable;
+    private Field hintDrawable;
+    private boolean loggedApplied;
 
     @Override public void onPackageReady(PackageReadyParam param) {
         if (!"com.android.systemui".equals(param.getPackageName()) || !param.isFirstPackage() || installed) return;
@@ -31,15 +32,12 @@ public final class NavModule extends XposedModule {
             ClassLoader cl = param.getClassLoader();
             Class<?> handle = Class.forName(HANDLE, false, cl);
             if (!FrameLayout.class.isAssignableFrom(handle)) return;
-            Class<?> rune = Class.forName("com.android.systemui.BasicRune", false, cl);
-            Field flag = field(rune, "NAVBAR_GESTURE");
-            samsungDrawable = flag.getBoolean(null);
-            if (!samsungDrawable) {
-                radius = field(handle, "mRadius");
-                bottom = field(handle, "mBottom");
-                lightColor = field(handle, "mLightColor");
-                darkColor = field(handle, "mDarkColor");
-            }
+            // SystemUI's Application is not created yet. Never read Samsung static flags here.
+            hintDrawable = field(handle, "mHintDrawable");
+            radius = field(handle, "mRadius");
+            bottom = field(handle, "mBottom");
+            lightColor = field(handle, "mLightColor");
+            darkColor = field(handle, "mDarkColor");
             Method image = handle.getDeclaredMethod("setImageDrawable", Drawable.class);
             hook(image).intercept(chain -> {
                 Object result = chain.proceed();
@@ -53,7 +51,7 @@ public final class NavModule extends XposedModule {
                 } catch (Throwable error) { report(error); }
                 return result;
             });
-            if (!samsungDrawable) {
+            {
                 Method draw = handle.getDeclaredMethod("onDraw", android.graphics.Canvas.class);
                 hook(draw).intercept(chain -> {
                     try {
@@ -123,17 +121,23 @@ public final class NavModule extends XposedModule {
     }
 
     private void apply(View v) throws ReflectiveOperationException {
-        if (!samsungDrawable) {
+        if (v.getWidth() <= 0 || v.getHeight() <= 0 || !v.isAttachedToWindow()) return;
+        Object nativeHint = hintDrawable.get(v);
+        if (nativeHint == null) {
+            if (radius.getFloat(v) <= 0f) return;
             canvasGeometry(v);
             widenIfRoom(v, pillWidth(shortSide(v)));
             v.invalidate();
+            applied("canvas", v, pillWidth(shortSide(v)), pillHeight(shortSide(v)));
             return;
         }
         Drawable bg = v.getBackground();
+        if (bg != nativeHint) return;
         if (!(bg instanceof LayerDrawable) || !HINT.equals(bg.getClass().getName())) return;
         LayerDrawable layers = (LayerDrawable) bg;
-        if (layers.getNumberOfLayers() != 2 || !(layers.getDrawable(0) instanceof GradientDrawable)
-                || !(layers.getDrawable(1) instanceof GradientDrawable)) return;
+        if (layers.getNumberOfLayers() != 2) return;
+        // The original GestureHintDrawable continues controlling both layer alphas.
+        layers.setPaddingMode(LayerDrawable.PADDING_MODE_STACK);
         if (v.getWidth() <= 0 || v.getHeight() <= 0) return;
         int size = shortSide(v);
         int desired = pillWidth(size);
@@ -142,9 +146,15 @@ public final class NavModule extends XposedModule {
         int height = Math.min(pillHeight(size), v.getHeight());
         int margin = Math.min(pillBottom(size), Math.max(0, v.getHeight()-height));
         for (int i=0; i<2; i++) {
-            GradientDrawable shape = (GradientDrawable) layers.getDrawable(i);
-            int alpha = shape.getAlpha();
-            shape.mutate();
+            Drawable original = layers.getDrawable(i);
+            int alpha = original.getAlpha();
+            GradientDrawable shape;
+            if (original instanceof GradientDrawable) {
+                shape = (GradientDrawable) original.mutate();
+            } else {
+                shape = new GradientDrawable();
+                layers.setDrawable(i, shape);
+            }
             shape.setColor(i == 0 ? Color.WHITE : Color.BLACK);
             shape.setAlpha(alpha);
             shape.setCornerRadius(height / 2f);
@@ -156,6 +166,7 @@ public final class NavModule extends XposedModule {
         }
         layers.invalidateSelf();
         v.invalidate();
+        applied("Samsung drawable", v, width, height);
     }
 
     private void canvasGeometry(View v) throws ReflectiveOperationException {
@@ -165,6 +176,13 @@ public final class NavModule extends XposedModule {
         bottom.setFloat(v, Math.min(pillBottom(size), Math.max(0, v.getHeight()-height)));
         lightColor.setInt(v, Color.WHITE);
         darkColor.setInt(v, Color.BLACK);
+    }
+
+    private void applied(String mode, View v, int width, int height) {
+        if (loggedApplied) return;
+        loggedApplied = true;
+        Log.i(TAG, "Phase 1 styled " + mode + ": " + width + "x" + height
+                + ", view=" + v.getWidth() + "x" + v.getHeight());
     }
 
     private void report(Throwable error) {
