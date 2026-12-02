@@ -1,5 +1,5 @@
 # NavBar — Phase 1
 
-Experimental LSPosed module for Samsung gesture navigation. Phase 1 changes the home indicator only; app launch/close and navigation input remain stock.
+Experimental LSPosed module. Android 15+, modern Xposed API 102. Only SystemUI scope. The iOS reference dimensions are approximate, scaled to the short display dimension. Native adaptive contrast and visibility transitions retained. No independent idle-fade timer, quick-switch-specific rendering or launcher hooks in this first alpha. Test portrait, landscape, lock screen, keyboard, immersive mode, quick switching and gesture hints before wider release. Disable the module and reboot if problems occur.
 
-Targets the inspected SystemUI NavigationHandle and its Samsung two-layer GestureHintDrawable. Visual proportions are approximate iOS references (36.16% of short display dimension, 5/393 thickness, 8/393 bottom margin). Native contrast and visibility transitions retained. No independent idle-fade timer or launcher hooks in this version. Test portrait and landscape, keyboard, lock screen, gesture hints, quick switching and immersive mode before wider release. Disable module in LSPosed if SystemUI has problems.
+Build: GitHub Actions (signed debug APK artifact). Do not replace SystemUI or launcher APKs.
