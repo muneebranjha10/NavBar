@@ -1,5 +1,9 @@
-# NavBar — Phase 1
+# NavBar — Phase 1 (0.8 alpha)
 
-Experimental LSPosed module. Android 15+, modern Xposed API 102. Only SystemUI scope. The iOS reference dimensions are approximate, scaled to the short display dimension. Native adaptive contrast and visibility transitions retained. No independent idle-fade timer, quick-switch-specific rendering or launcher hooks in this first alpha. Test portrait, landscape, lock screen, keyboard, immersive mode, quick switching and gesture hints before wider release. Disable the module and reboot if problems occur.
+Experimental LSPosed module. Android 15+, modern Xposed API 102. Only SystemUI scope. App opening and closing animations remain stock. The iOS proportions are approximate. Test portrait, landscape, lock screen, keyboard, immersive mode and quick switching before release.
 
-Build: GitHub Actions (signed debug APK artifact). Do not replace SystemUI or launcher APKs.
+Styles: iOS Adaptive (including forced dark/light), Fade, Live Blur and Liquid Glass. Settings apply through the appearance-only provider after initial activation/restart. Removed Wave, Spectrum, Breathing and Static. Glass uses a small cropped in-memory backdrop, excludes the navigation surface, does not request secure or protected layers, and stops requesting on keyguard or screen-off. The shader is a new capsule-specific implementation. Capture availability is firmware-dependent; normal indicator fallback is expected if unavailable. Default backdrop cap 30 FPS, adjustable up to 60; not a measured performance guarantee. No image is saved to disk or transmitted.
+
+Architecture reference: GlassLayer 1.4.0 by drdisagree (provided source archive, GPL-3.0), especially ScreenCaptureBridge, BackdropCapture, BackdropBlur and LiquidGlassShader. Its source credits Kyant's AndroidLiquidGlass (Apache 2.0). NavBar's Java capture adapter and capsule AGSL renderer are independently written, not a bundled copy of GlassLayer. GlassLayer itself was tested by its author on PixelOS Android 17, not Samsung.
+
+Build: GitHub Actions, debug-signed APK artifact. Do not replace SystemUI or launcher APKs. Disable the module and reboot if SystemUI is unstable.
