@@ -9,6 +9,7 @@ import android.animation.ValueAnimator;
 import android.app.ActivityManager;
 import android.app.KeyguardManager;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.os.Handler;
@@ -53,6 +54,10 @@ public final class NavModule extends XposedModule {
     private PillConfig config = new PillConfig(null);
     private final NavBackdrop backdrop = new NavBackdrop();
     private boolean configStarted;
+    private SharedPreferences remote;
+    private final SharedPreferences.OnSharedPreferenceChangeListener remoteListener=(prefs,key)->queueConfigRead();
+    private int configRetries;
+    private String settingsSource="";
     private Handler configWorker;
     private Context configContext;
     private final Runnable readConfig = () -> readLiveConfig();
@@ -94,6 +99,7 @@ public final class NavModule extends XposedModule {
     @Override public void onPackageReady(PackageReadyParam param) {
         if (!"com.android.systemui".equals(param.getPackageName()) || !param.isFirstPackage() || installed) return;
         installed = true;
+        Log.i(TAG,"0.9.1 SystemUI module loaded pid="+android.os.Process.myPid());
         ClassLoader cl = param.getClassLoader();
         systemLoader = cl;
         main = new Handler(Looper.getMainLooper());
@@ -107,7 +113,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.9 installed NavigationHandle.setImageDrawable");
+            Log.i(TAG, "0.9.1 installed NavigationHandle.setImageDrawable");
             try {
                 radius = field(type, "mRadius");
                 bottom = field(type, "mBottom");
@@ -150,7 +156,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.9 installed NavigationHintHandle.setCurrentRotation");
+            Log.i(TAG, "0.9.1 installed NavigationHintHandle.setCurrentRotation");
         } catch (Throwable e) { report(e); }
         // The Samsung nav view may re-inflate the active handle on rotation.
         // Discover only its visible/current children after native layout completes.
@@ -325,7 +331,7 @@ public final class NavModule extends XposedModule {
         v.invalidate();
         if (!s.logged || orientationChanged) {
             s.logged = true;
-            Log.i(TAG, "0.9 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
+            Log.i(TAG, "0.9.1 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
                     + " bottom=" + m + " targetWidth=" + target + " landscape=" + landscape + " centerOffset=" + offset);
         }
     }
@@ -486,7 +492,7 @@ public final class NavModule extends XposedModule {
                 }
             }, filter, Context.RECEIVER_NOT_EXPORTED);
             main.post(refreshTask);
-            Log.i(TAG, "0.9 task visibility listener registered");
+            Log.i(TAG, "0.9.1 task visibility listener registered");
         } catch (Throwable error) { Log.w(TAG, "Home fade unavailable; keep native visibility", error); }
     }
 
@@ -507,7 +513,7 @@ public final class NavModule extends XposedModule {
             onHome = next;
             main.removeCallbacks(endGesture);
             fadeTo(onHome && config.hideHome() ? 0f : 1f, onHome ? 220 : 160);
-            Log.i(TAG, "0.9 home indicator visibility: " + (onHome ? "hidden" : "shown"));
+            Log.i(TAG, "0.9.1 home indicator visibility: " + (onHome ? "hidden" : "shown"));
         } catch (Throwable error) {
             onHome = false;
             fadeTo(1f, 160);
@@ -526,21 +532,54 @@ public final class NavModule extends XposedModule {
             HandlerThread thread = new HandlerThread("NavBarConfig");
             thread.start();
             configWorker = new Handler(thread.getLooper());
-            configContext.getContentResolver().registerContentObserver(PillConfig.URI,true,
-                new ContentObserver(main) {
-                    @Override public void onChange(boolean selfChange) {
-                        configWorker.removeCallbacks(readConfig);
-                        configWorker.postDelayed(readConfig,30);
-                    }
-                });
+            try {
+                configContext.getContentResolver().registerContentObserver(PillConfig.URI,true,
+                    new ContentObserver(main) {
+                        @Override public void onChange(boolean selfChange) { queueConfigRead(); }
+                    });
+            } catch (Throwable e) { Log.w(TAG,"Optional provider observer unavailable",e); }
             configWorker.post(readConfig);
             Log.i(TAG,"Live settings observer registered");
         } catch (Throwable e) { Log.w(TAG,"Live settings unavailable; using defaults",e); }
     }
+    private void queueConfigRead() {
+        Handler handler=configWorker;
+        if(handler==null)return;
+        handler.removeCallbacks(readConfig);
+        handler.postDelayed(readConfig,30);
+    }
     private void readLiveConfig() {
         try {
-            Bundle data=configContext.getContentResolver().call(PillConfig.URI,"read",null,null);
-            if (data==null) return;
+            Bundle data=null;
+            String source="remote";
+            try {
+                if(remote==null){
+                    remote=getRemotePreferences(PillConfig.REMOTE_GROUP);
+                    remote.registerOnSharedPreferenceChangeListener(remoteListener);
+                }
+                if(remote.getInt(PillConfig.REMOTE_READY,0)==1){
+                    java.util.Map<String,?> snapshot=remote.getAll();
+                    data=new Bundle();
+                    for(String key:PillConfig.KEYS){
+                        Object value=snapshot.get(key);
+                        if(value instanceof Integer)data.putInt(key,(Integer)value);
+                    }
+                }
+            }catch(Throwable e){
+                remote=null;
+                if(configRetries==0)Log.w(TAG,"Remote preferences not ready",e);
+            }
+            if(data==null){
+                source="provider";
+                try{data=configContext.getContentResolver().call(PillConfig.URI,"read",null,null);}
+                catch(Throwable e){if(configRetries==0)Log.w(TAG,"Appearance provider unavailable",e);}
+            }
+            if(data==null){
+                if(configRetries++<8)configWorker.postDelayed(readConfig,1500);
+                return;
+            }
+            if(!source.equals(settingsSource)){settingsSource=source;Log.i(TAG,"0.9.1 settings connected: "+source);}
+            configRetries=0;
             PillConfig next=new PillConfig(data);
             main.post(() -> {
                 try {
@@ -550,6 +589,7 @@ public final class NavModule extends XposedModule {
                         ||config.get("bottom")!=next.get("bottom");
                     if(config.glass()&&(!next.glass()||geometryChanged||next.get("opacity")==0))backdrop.clear();
                     config=next;
+                    Log.i(TAG,"0.9.1 settings applied material="+config.style()+" opacity="+config.get("opacity"));
                     if (!config.hideHome()) fadeTo(1f,160);
                     else if (onHome) fadeTo(0f,220);
                     for (View v:new ArrayList<>(states.keySet())) {
@@ -683,7 +723,7 @@ public final class NavModule extends XposedModule {
     private void report(Throwable error) {
         if (!failureLogged) {
             failureLogged = true;
-            Log.w(TAG, "0.9 hook error; native behavior retained where possible", error);
+            Log.w(TAG, "0.9.1 hook error; native behavior retained where possible", error);
         }
     }
 }
