@@ -28,9 +28,9 @@ jobs:
           unzip -p "$APK" META-INF/xposed/java_init.list | grep -Fx 'com.s23hype.navbar.NavModule'
           unzip -p "$APK" META-INF/xposed/scope.list | grep -Fx 'com.android.systemui'
           mkdir -p dist
-          cp "$APK" dist/NavBar-0.2-alpha.apk
+          cp "$APK" dist/NavBar-0.3-alpha.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: NavBar-0.2-alpha
-          path: dist/NavBar-0.2-alpha.apk
+          name: NavBar-0.3-alpha
+          path: dist/NavBar-0.3-alpha.apk
           if-no-files-found: error
