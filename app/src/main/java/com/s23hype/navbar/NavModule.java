@@ -12,6 +12,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.database.ContentObserver;
+import android.graphics.RectF;
+import android.graphics.ColorFilter;
+import android.graphics.PixelFormat;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import android.os.Looper;
 import android.view.animation.PathInterpolator;
 import java.lang.reflect.Proxy;
@@ -41,6 +50,11 @@ public final class NavModule extends XposedModule {
     private boolean installed;
     private Field radius, bottom, paint, lightColor, darkColor;
     private boolean failureLogged;
+    private PillConfig config = new PillConfig(null);
+    private boolean configStarted;
+    private Handler configWorker;
+    private Context configContext;
+    private final Runnable readConfig = () -> readLiveConfig();
     private final WeakHashMap<LayerDrawable, PillVisual> visuals = new WeakHashMap<>();
     private ClassLoader systemLoader;
     private Handler main;
@@ -51,24 +65,26 @@ public final class NavModule extends XposedModule {
     private float visibility = 1f;
     private ValueAnimator fade;
     private final Runnable refreshTask = this::updateTopTask;
-    private final Runnable endGesture = () -> { if (onHome) fadeTo(0f, 220); };
+    private final Runnable endGesture = () -> { if (onHome && config.hideHome()) fadeTo(0f, 220); };
 
-    private static final class PillVisual {
-        final GradientDrawable primary, secondary;
+    private final class PillVisual {
+        final ChromaDrawable primary;
+        final GradientDrawable secondary;
         float dark;
         int color = Integer.MIN_VALUE;
         int opacity = -1;
-        PillVisual(GradientDrawable primary, GradientDrawable secondary, float dark) {
+        PillVisual(ChromaDrawable primary, GradientDrawable secondary, float dark) {
             this.primary = primary; this.secondary = secondary; this.dark = dark;
         }
     }
 
-    private static final class State {
+    private final class State {
         Drawable background;
         Drawable effect;
         int w, h, margin, offset, originalWidth = Integer.MIN_VALUE;
         boolean landscape;
         boolean logged, pending;
+        RootPill overlay;
     }
 
     @Override public void onPackageReady(PackageReadyParam param) {
@@ -87,7 +103,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.6 installed NavigationHandle.setImageDrawable");
+            Log.i(TAG, "0.7 installed NavigationHandle.setImageDrawable");
             try {
                 radius = field(type, "mRadius");
                 bottom = field(type, "mBottom");
@@ -111,7 +127,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.6 installed NavigationHintHandle.setCurrentRotation");
+            Log.i(TAG, "0.7 installed NavigationHintHandle.setCurrentRotation");
         } catch (Throwable e) { report(e); }
     }
 
@@ -143,7 +159,7 @@ public final class NavModule extends XposedModule {
             });
             v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                 public void onViewAttachedToWindow(View view) { schedule(view, saved); }
-                public void onViewDetachedFromWindow(View view) {}
+                public void onViewDetachedFromWindow(View view) { removeOverlay(saved); }
             });
         }
         // Native setter can replace the drawable or reset its layer insets.
@@ -176,16 +192,19 @@ public final class NavModule extends XposedModule {
         if (!v.isAttachedToWindow() || v.getWidth() <= 0 || v.getHeight() <= 0) return;
         boolean landscape = v.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         // Side-mounted navigation windows cannot draw a bottom indicator; leave them stock.
-        if (v.getHeight() > v.getWidth()) return;
+        if (v.getHeight() > v.getWidth()) { removeOverlay(s); return; }
+        ensureLiveConfig(v);
         int screen = displayWidth(v);
         // Portrait reference footage: about 35% of the visible iPhone width.
-        int target = Math.round(screen * (landscape ? 160f / 393f : 0.35f));
-        int thickness = Math.max(2, Math.round(screen * 5f / 393f));
-        int margin = Math.max(0, Math.round(screen * (landscape ? 5f : 8f) / 393f));
+        int target = Math.round(screen * (landscape ? config.range("landscape",25,80) : config.range("portrait",20,65)) / 100f);
+        int thickness = Math.max(2, Math.round(screen * config.range("thickness",70,220) / 10000f));
+        int margin = Math.max(0, Math.round(screen * (landscape ? Math.max(2,config.range("bottom",2,14)-3) : config.range("bottom",2,14)) / 393f));
         Drawable bg = v.getBackground();
         boolean layered = bg instanceof LayerDrawable && DRAWABLE.equals(bg.getClass().getName());
         boolean canvas = HOME.equals(v.getClass().getName()) && radius != null && radius.getFloat(v) > 0;
-        if (!layered && !canvas) return;
+        if (!layered && !canvas) { removeOverlay(s); return; }
+        boolean rootReady = landscape && layered && contrastHookReady && prepareOverlay(v,s,target,thickness,margin);
+        if (!rootReady) removeOverlay(s);
 
         // Center relative to the physical display rather than a cutout-offset nav container.
         // Keep the native input monitor, window flags and gesture insets untouched.
@@ -202,8 +221,9 @@ public final class NavModule extends XposedModule {
         ViewGroup.LayoutParams lp = v.getLayoutParams();
         if (lp != null && lp.width > 0 && v.getParent() instanceof ViewGroup) {
             ViewGroup parent = (ViewGroup) v.getParent();
-            int desired = Math.min(parent.getWidth(), target + (layered ? 2 * Math.abs(centerOffset) : 0));
-            if (desired >= target && lp.width != desired) {
+            int desired = rootReady ? (s.originalWidth == Integer.MIN_VALUE ? lp.width : s.originalWidth) : Math.min(parent.getWidth(), target);
+            // Root drawing handles centering in landscape; avoid width/offset feedback loops.
+            if ((rootReady || desired >= target) && desired > 0 && lp.width != desired) {
                 if (s.originalWidth == Integer.MIN_VALUE) s.originalWidth = lp.width;
                 lp.width = desired;
                 v.setLayoutParams(lp);
@@ -216,13 +236,16 @@ public final class NavModule extends XposedModule {
         int m = Math.min(margin, Math.max(0, v.getHeight()-h));
         Drawable effect = HINT.equals(v.getClass().getName()) && ((ViewGroup)v).getChildCount() > 0
                 ? ((ViewGroup)v).getChildAt(0).getBackground() : null;
-        if (s.background == bg && s.effect == effect && s.w == w && s.h == h && s.margin == m && s.offset == offset && s.landscape == landscape) return;
+        if (s.background == bg && s.effect == effect && s.w == w && s.h == h && s.margin == m && s.offset == offset && s.landscape == landscape) {
+            if (s.overlay != null) s.overlay.invalidateSelf();
+            return;
+        }
         if (layered) {
             if (contrastHookReady) ensureTaskListener(v);
-            style((LayerDrawable) bg, w, h, m, offset);
+            style((LayerDrawable) bg, w, h, m, offset, s.overlay, true);
             // Keep Samsung's animated visual-indicator child, including native scale/alpha.
             if (effect instanceof LayerDrawable && DRAWABLE.equals(effect.getClass().getName())) {
-                style((LayerDrawable) effect, w, h, m, offset);
+                style((LayerDrawable) effect, w, h, m, offset, s.overlay, false);
             }
         } else {
             radius.setFloat(v, h / 2f);
@@ -249,12 +272,12 @@ public final class NavModule extends XposedModule {
         v.invalidate();
         if (!s.logged || orientationChanged) {
             s.logged = true;
-            Log.i(TAG, "0.6 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
+            Log.i(TAG, "0.7 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
                     + " bottom=" + m + " targetWidth=" + target + " landscape=" + landscape + " centerOffset=" + offset);
         }
     }
 
-    private void style(LayerDrawable layers, int w, int h, int m, int offset) {
+    private void style(LayerDrawable layers, int w, int h, int m, int offset, RootPill overlay, boolean mainLayer) {
         if (layers.getNumberOfLayers() != 2) return;
         Drawable oldPrimary = layers.getDrawable(0);
         Drawable oldSecondary = layers.getDrawable(1);
@@ -267,7 +290,7 @@ public final class NavModule extends XposedModule {
         for (int i=0; i<2; i++) {
             Drawable original = layers.getDrawable(i);
             if (original == null) return;
-            GradientDrawable pill = new GradientDrawable();
+            GradientDrawable pill = i == 0 && contrastHookReady ? new ChromaDrawable() : new GradientDrawable();
             children[i] = pill;
             pill.setColor(i == 0 ? LIGHT : (contrastHookReady ? Color.TRANSPARENT : DARK));
             pill.setCornerRadius(h / 2f);
@@ -279,8 +302,12 @@ public final class NavModule extends XposedModule {
             layers.setLayerWidth(i, w);
             layers.setLayerHeight(i, h);
         }
-        PillVisual visual = new PillVisual(children[0], children[1], dark);
         if (contrastHookReady) {
+            ChromaDrawable primary = (ChromaDrawable) children[0];
+            PillVisual visual = new PillVisual(primary, children[1], dark);
+            primary.visual = visual;
+            primary.overlay = overlay;
+            if (overlay != null && mainLayer) overlay.visual = visual;
             visuals.put(layers, visual);
             render(visual);
         }
@@ -321,7 +348,7 @@ public final class NavModule extends XposedModule {
             hook(move.getDeclaredMethod("run")).intercept(chain -> {
                 Object result = chain.proceed();
                 try {
-                    if (onHome) {
+                    if (onHome && config.hideHome()) {
                         main.removeCallbacks(endGesture);
                         fadeTo(1f, 100);
                         main.postDelayed(endGesture, 1100);
@@ -333,19 +360,14 @@ public final class NavModule extends XposedModule {
     }
 
     private void render(PillVisual visual) {
-        float dark = Math.max(0f, Math.min(1f, visual.dark));
-        int color = (Integer) contrastEvaluator.evaluate(dark, LIGHT, DARK);
-        if (visual.color != color) {
-            visual.primary.setColor(color);
-            visual.color = color;
-            visual.opacity = -1;
-        }
         int alpha = Math.round(255 * visibility);
         if (visual.opacity != alpha || visual.primary.getAlpha() != alpha) {
             visual.primary.setAlpha(alpha);
             visual.opacity = alpha;
         }
         if (visual.secondary.getAlpha() != 0) visual.secondary.setAlpha(0);
+        visual.primary.invalidateSelf();
+        if (visual.primary.overlay != null) visual.primary.overlay.invalidateSelf();
     }
 
     private void fadeTo(float target, long duration) {
@@ -407,7 +429,7 @@ public final class NavModule extends XposedModule {
                 }
             }, filter, Context.RECEIVER_NOT_EXPORTED);
             main.post(refreshTask);
-            Log.i(TAG, "0.6 task visibility listener registered");
+            Log.i(TAG, "0.7 task visibility listener registered");
         } catch (Throwable error) { Log.w(TAG, "Home fade unavailable; keep native visibility", error); }
     }
 
@@ -427,8 +449,8 @@ public final class NavModule extends XposedModule {
             if (next == onHome) return;
             onHome = next;
             main.removeCallbacks(endGesture);
-            fadeTo(onHome ? 0f : 1f, onHome ? 220 : 160);
-            Log.i(TAG, "0.6 home indicator visibility: " + (onHome ? "hidden" : "shown"));
+            fadeTo(onHome && config.hideHome() ? 0f : 1f, onHome ? 220 : 160);
+            Log.i(TAG, "0.7 home indicator visibility: " + (onHome ? "hidden" : "shown"));
         } catch (Throwable error) {
             onHome = false;
             fadeTo(1f, 160);
@@ -436,10 +458,141 @@ public final class NavModule extends XposedModule {
         }
     }
 
+    // The provider contains only appearance preferences. Binder queries are off the
+    // SystemUI main thread, and external callers cannot mutate configuration.
+    private void ensureLiveConfig(View view) {
+        if (configStarted) return;
+        configStarted = true;
+        configContext = view.getContext().getApplicationContext();
+        if (configContext == null) configContext = view.getContext();
+        try {
+            HandlerThread thread = new HandlerThread("NavBarConfig");
+            thread.start();
+            configWorker = new Handler(thread.getLooper());
+            configContext.getContentResolver().registerContentObserver(PillConfig.URI,true,
+                new ContentObserver(main) {
+                    @Override public void onChange(boolean selfChange) {
+                        configWorker.removeCallbacks(readConfig);
+                        configWorker.postDelayed(readConfig,30);
+                    }
+                });
+            configWorker.post(readConfig);
+            Log.i(TAG,"Live settings observer registered");
+        } catch (Throwable e) { Log.w(TAG,"Live settings unavailable; using defaults",e); }
+    }
+    private void readLiveConfig() {
+        try {
+            Bundle data=configContext.getContentResolver().call(PillConfig.URI,"read",null,null);
+            if (data==null) return;
+            PillConfig next=new PillConfig(data);
+            main.post(() -> {
+                try {
+                    config=next;
+                    if (!config.hideHome()) fadeTo(1f,160);
+                    else if (onHome) fadeTo(0f,220);
+                    for (View v:new ArrayList<>(states.keySet())) {
+                        State st=states.get(v);
+                        if (v==null||st==null) continue;
+                        st.background=null;
+                        st.effect=null;
+                        schedule(v,st);
+                    }
+                    for (PillVisual pv:new ArrayList<>(visuals.values())) render(pv);
+                } catch (Throwable e) { report(e); }
+            });
+        } catch (Throwable e) { Log.w(TAG,"Appearance read failed",e); }
+    }
+
+    private final class ChromaDrawable extends GradientDrawable {
+        final PillPainter painter=new PillPainter();
+        final RectF rect=new RectF();
+        final Runnable frame=this::invalidateSelf;
+        PillVisual visual;
+        RootPill overlay;
+        @Override public void draw(Canvas canvas) {
+            if (overlay!=null && overlay.canRender()) return;
+            if (visual==null) { super.draw(canvas);return; }
+            rect.set(getBounds());
+            painter.draw(canvas,rect,config,visual.dark,getAlpha());
+            if(config.animated()&&getAlpha()>0&&isVisible()){
+                unscheduleSelf(frame);
+                scheduleSelf(frame,SystemClock.uptimeMillis()+8);
+            }
+        }
+    }
+
+    // Draw at the physical display center from the existing full-width navigation
+    // window. This is a ViewOverlay, NOT a new window and not a touch overlay.
+    private final class RootPill extends Drawable {
+        final WeakReference<View> source,root;
+        final PillPainter painter=new PillPainter();
+        final RectF rect=new RectF();
+        final Runnable frame=this::invalidateSelf;
+        PillVisual visual;
+        boolean active=true;
+        RootPill(View source,View root){this.source=new WeakReference<>(source);this.root=new WeakReference<>(root);}
+        boolean canRender(){
+            View v=source.get(),r=root.get();
+            return active&&v!=null&&r!=null&&v.isAttachedToWindow()&&v.isShown()
+                &&r.isShown()&&v.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE
+                &&!getBounds().isEmpty();
+        }
+        @Override public void draw(Canvas c){
+            if(!canRender()||visual==null)return;
+            View v=source.get();
+            float a=1f;
+            for(View child=v;child!=null;){
+                a*=child.getAlpha();
+                if(child==root.get()||!(child.getParent() instanceof View))break;
+                child=(View)child.getParent();
+            }
+            int alpha=Math.round(visual.primary.getAlpha()*Math.max(0f,Math.min(1f,a)));
+            rect.set(getBounds());
+            painter.draw(c,rect,config,visual.dark,alpha);
+            if(config.animated()&&alpha>0){
+                unscheduleSelf(frame);scheduleSelf(frame,SystemClock.uptimeMillis()+8);
+            }
+        }
+        @Override public void setAlpha(int a){}
+        @Override public void setColorFilter(ColorFilter f){}
+        @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+    }
+    private boolean prepareOverlay(View v,State state,int w,int h,int margin) {
+        View root=v.getRootView();
+        if(root==null||root==v||root.getWidth()<w||root.getHeight()<h||v.getDisplay()==null)return false;
+        Point size=new Point();v.getDisplay().getRealSize(size);
+        int[] p=new int[2];root.getLocationOnScreen(p);
+        // Only draw within an actual bottom navigation window. Side-only windows
+        // must retain the native renderer; never paint over another system window.
+        if(Math.abs(p[1]+root.getHeight()-size.y)>Math.max(h*3,margin*2))return false;
+        int x=size.x/2-p[0]-w/2;
+        int y=Math.min(root.getHeight()-h, size.y-p[1]-h-margin);
+        if(x<0||x+w>root.getWidth()||y<0)return false;
+        if(state.overlay==null||state.overlay.root.get()!=root){
+            removeOverlay(state);
+            state.overlay=new RootPill(v,root);
+            root.getOverlay().add(state.overlay);
+            state.background=null;
+        }
+        state.overlay.setBounds(x,y,x+w,y+h);
+        state.overlay.invalidateSelf();
+        return true;
+    }
+    private void removeOverlay(State state){
+        if(state.overlay==null)return;
+        RootPill old=state.overlay;
+        old.active=false;
+        old.unscheduleSelf(old.frame);
+        View root=old.root.get();
+        if(root!=null)root.getOverlay().remove(old);
+        state.overlay=null;
+        state.background=null;
+    }
+
     private void report(Throwable error) {
         if (!failureLogged) {
             failureLogged = true;
-            Log.w(TAG, "0.6 hook error; native behavior retained where possible", error);
+            Log.w(TAG, "0.7 hook error; native behavior retained where possible", error);
         }
     }
 }
