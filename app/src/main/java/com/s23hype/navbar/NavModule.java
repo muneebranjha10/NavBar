@@ -564,6 +564,7 @@ public final class NavModule extends XposedModule {
         if(config.glass() && alpha>0){
             NavBackdrop.Frame frame=backdrop.request(owner,r,config);
             if(glass.draw(c,r,config,dark,alpha,owner,frame))return;
+            glass.clear();
         }else glass.clear();
         normal.draw(c,r,config,dark,alpha);
     }
