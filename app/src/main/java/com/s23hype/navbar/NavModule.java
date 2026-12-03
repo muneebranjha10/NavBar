@@ -48,7 +48,7 @@ public final class NavModule extends XposedModule {
     private static final String DRAWABLE = PREFIX + "GestureHintDrawable";
     private final WeakHashMap<View, State> states = new WeakHashMap<>();
     private boolean installed;
-    private Field radius, bottom, paint, lightColor, darkColor;
+    private Field radius, bottom, paint, lightColor, darkColor, canvasDark;
     private boolean failureLogged;
     private PillConfig config = new PillConfig(null);
     private boolean configStarted;
@@ -85,6 +85,8 @@ public final class NavModule extends XposedModule {
         boolean landscape;
         boolean logged, pending;
         RootPill overlay;
+        final PillPainter canvasPainter = new PillPainter();
+        final RectF canvasRect = new RectF();
     }
 
     @Override public void onPackageReady(PackageReadyParam param) {
@@ -110,10 +112,28 @@ public final class NavModule extends XposedModule {
                 paint = field(type, "mPaint");
                 lightColor = field(type, "mLightColor");
                 darkColor = field(type, "mDarkColor");
+                canvasDark = field(type, "mDarkIntensity");
                 hook(type.getDeclaredMethod("onDraw", Canvas.class)).intercept(chain -> {
                     try {
                         View v = (View) chain.getThisObject();
-                        if (v != null && radius.getFloat(v) > 0 && !states.containsKey(v)) register(v);
+                        if (v != null && radius.getFloat(v) > 0 && !(v.getBackground() instanceof LayerDrawable)) {
+                            State st = states.get(v);
+                            if (st == null) register(v);
+                            else if (st.w > 0 && st.h > 0 && v.isAttachedToWindow()
+                                    && v.getWidth() >= v.getHeight()) {
+                                Canvas c = (Canvas) chain.getArg(0);
+                                android.graphics.Paint nativePaint = (android.graphics.Paint) paint.get(v);
+                                float dark = canvasDark.getFloat(v);
+                                int alpha = nativePaint == null ? 255 : nativePaint.getAlpha();
+                                float w = Math.min(v.getWidth(),st.w);
+                                float h = Math.min(v.getHeight(),st.h);
+                                float y = v.getHeight()-Math.min(st.margin,Math.max(0,v.getHeight()-h));
+                                st.canvasRect.set((v.getWidth()-w)/2f,y-h,(v.getWidth()+w)/2f,y);
+                                st.canvasPainter.draw(c,st.canvasRect,config,dark,Math.round(alpha*visibility));
+                                if(config.animated() && visibility>0 && v.isShown())v.postInvalidateOnAnimation();
+                                return null;
+                            }
+                        }
                     } catch (Throwable e) { report(e); }
                     return chain.proceed();
                 });
@@ -129,6 +149,35 @@ public final class NavModule extends XposedModule {
             });
             Log.i(TAG, "0.7 installed NavigationHintHandle.setCurrentRotation");
         } catch (Throwable e) { report(e); }
+        // The Samsung nav view may re-inflate the active handle on rotation.
+        // Discover only its visible/current children after native layout completes.
+        try {
+            Class<?> bar=Class.forName("com.android.systemui.navigationbar.views.SamsungNavigationBarView",false,cl);
+            hook(bar.getDeclaredMethod("onLayout",boolean.class,int.class,int.class,int.class,int.class)).intercept(chain -> {
+                Object result=chain.proceed();
+                try { if(Boolean.TRUE.equals(chain.getArg(0))) scanHandles((View)chain.getThisObject()); }
+                catch(Throwable e){report(e);}
+                return result;
+            });
+            hook(bar.getDeclaredMethod("reorient")).intercept(chain -> {
+                Object result=chain.proceed();
+                try { scanHandles((View)chain.getThisObject()); }catch(Throwable e){report(e);}
+                return result;
+            });
+        }catch(Throwable e){Log.w(TAG,"Rotation discovery hooks unavailable",e);}
+    }
+    private void scanHandles(View v){
+        if(v==null||v.getVisibility()!=View.VISIBLE)return;
+        if(center(v)){
+            State st=states.get(v);
+            if(st==null)register(v);
+            else schedule(v,st);
+            return;
+        }
+        if(v instanceof ViewGroup){
+            ViewGroup g=(ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++)scanHandles(g.getChildAt(i));
+        }
     }
 
     private static Field field(Class<?> owner, String name) throws ReflectiveOperationException {
@@ -240,8 +289,8 @@ public final class NavModule extends XposedModule {
             if (s.overlay != null) s.overlay.invalidateSelf();
             return;
         }
+        if (contrastHookReady || canvas) ensureTaskListener(v);
         if (layered) {
-            if (contrastHookReady) ensureTaskListener(v);
             style((LayerDrawable) bg, w, h, m, offset, s.overlay, true);
             // Keep Samsung's animated visual-indicator child, including native scale/alpha.
             if (effect instanceof LayerDrawable && DRAWABLE.equals(effect.getClass().getName())) {
@@ -383,6 +432,7 @@ public final class NavModule extends XposedModule {
         fade.addUpdateListener(animation -> {
             visibility = (Float) animation.getAnimatedValue();
             for (PillVisual visual : visuals.values()) render(visual);
+            for(View v:states.keySet())if(v!=null && !(v.getBackground() instanceof LayerDrawable))v.invalidate();
         });
         fade.start();
     }
@@ -487,15 +537,19 @@ public final class NavModule extends XposedModule {
             PillConfig next=new PillConfig(data);
             main.post(() -> {
                 try {
+                    boolean geometryChanged=config.get("portrait")!=next.get("portrait")
+                        ||config.get("landscape")!=next.get("landscape")
+                        ||config.get("thickness")!=next.get("thickness")
+                        ||config.get("bottom")!=next.get("bottom");
                     config=next;
                     if (!config.hideHome()) fadeTo(1f,160);
                     else if (onHome) fadeTo(0f,220);
                     for (View v:new ArrayList<>(states.keySet())) {
                         State st=states.get(v);
                         if (v==null||st==null) continue;
-                        st.background=null;
-                        st.effect=null;
-                        schedule(v,st);
+                        if(geometryChanged){st.background=null;st.effect=null;schedule(v,st);}
+                        v.invalidate();
+                        if(st.overlay!=null)st.overlay.invalidateSelf();
                     }
                     for (PillVisual pv:new ArrayList<>(visuals.values())) render(pv);
                 } catch (Throwable e) { report(e); }
