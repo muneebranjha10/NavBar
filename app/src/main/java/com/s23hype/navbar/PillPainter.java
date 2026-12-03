@@ -15,6 +15,9 @@ final class PillPainter {
     private final float[] hsv={0,0.85f,1f};
     private LinearGradient wave;
     private float waveWidth=-1;
+    private LinearGradient fade;
+    private float fadeWidth=-1;
+    private int fadeA,fadeB;
     static int mix(int a,int b,float f) {
         float t=Math.max(0f,Math.min(1f,f));
         return Color.rgb(Math.round(Color.red(a)+(Color.red(b)-Color.red(a))*t),
@@ -55,9 +58,13 @@ final class PillPainter {
                 hsv[0]=phase(c.range("spectrum",10,500))*360f;
                 paint.setColor(Color.HSVToColor(hsv));break;
             case 3: {
-                float t=(1f-(float)Math.cos(phase(c.range("fade",20,2000))*2*Math.PI))/2f;
-                paint.setColor(Color.WHITE);
-                paint.setShader(new LinearGradient(r.left,r.top,r.right,r.top,mix(a,b,t),mix(b,a,t),Shader.TileMode.CLAMP));
+                if(fade==null||fadeWidth!=r.width()||fadeA!=a||fadeB!=b){
+                    fadeWidth=r.width();fadeA=a;fadeB=b;
+                    fade=new LinearGradient(0,0,fadeWidth,0,a,b,Shader.TileMode.MIRROR);
+                }
+                float t=phase(c.range("fade",20,2000))*2f;
+                matrix.setTranslate(r.left+t*fadeWidth,r.top);fade.setLocalMatrix(matrix);
+                paint.setColor(Color.WHITE);paint.setShader(fade);
                 break;
             }
             case 4:
