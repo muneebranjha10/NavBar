@@ -19,6 +19,9 @@ public final class MainActivity extends Activity {
     private LinearLayout root,section;
     private Preview preview;
     private PillConfig config;
+    private TextView serviceStatus;
+    private final android.os.Handler statusHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable statusTick=new Runnable(){public void run(){if(serviceStatus!=null)serviceStatus.setText(((NavApp)getApplication()).status());statusHandler.postDelayed(this,1000);}};
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
@@ -34,6 +37,9 @@ public final class MainActivity extends Activity {
         preview=new Preview();
         LinearLayout.LayoutParams pv=new LinearLayout.LayoutParams(-1,dp(116));pv.topMargin=dp(18);
         root.addView(preview,pv);
+        group("MODULE CONNECTION");
+        serviceStatus=label(((NavApp)getApplication()).status(),13,MUTED);
+        serviceStatus.setPadding(0,dp(10),0,dp(10));section.addView(serviceStatus);
         group("APPEARANCE");
         select("Style","material",PillConfig.STYLES);
         select("iOS bar color","contrast",new String[]{"Adaptive","Light / White","Dark / Black"});
@@ -55,7 +61,7 @@ public final class MainActivity extends Activity {
         slider("Thickness","thickness",70,220,"");
         slider("Bottom spacing","bottom",2,14,"pt");
         group("MODULE");
-        TextView help=label("Activate NavBar in LSPosed with System UI scope, then restart once. Appearance controls update through a read-only settings provider. No restart is intended for later changes.\n\nDisable this module in LSPosed if SystemUI becomes unstable.",13,MUTED);
+        TextView help=label("Activate NavBar in LSPosed with System UI scope, then restart once. Keep NavBar enabled and System UI selected after an APK update. Live settings use LSPosed remote preferences, with a read-only settings provider fallback. No restart is intended for later changes.\n\nDisable this module in LSPosed if SystemUI becomes unstable.",13,MUTED);
         section.addView(help);
         Button reset=new Button(this);reset.setText("Restore iOS defaults");reset.setAllCaps(false);
         reset.setOnClickListener(v->{PillConfig.reset(this);recreate();});section.addView(reset);
@@ -69,6 +75,8 @@ public final class MainActivity extends Activity {
         setContentView(scroll);
         scroll.requestApplyInsets();
     }
+    @Override protected void onResume(){super.onResume();((NavApp)getApplication()).queueSync();statusHandler.removeCallbacks(statusTick);statusHandler.post(statusTick);}
+    @Override protected void onPause(){statusHandler.removeCallbacks(statusTick);super.onPause();}
     private TextView label(String s,int size,int color){
         TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);return t;
     }
