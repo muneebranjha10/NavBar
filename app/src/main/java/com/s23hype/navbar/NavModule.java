@@ -133,7 +133,7 @@ public final class NavModule extends XposedModule {
                                 float y = v.getHeight()-Math.min(st.margin,Math.max(0,v.getHeight()-h));
                                 st.canvasRect.set((v.getWidth()-w)/2f,y-h,(v.getWidth()+w)/2f,y);
                                 drawMaterial(c,st.canvasRect,st.canvasPainter,st.canvasGlass,v,dark,Math.round(alpha*visibility));
-                                if((config.animated() || config.glass()) && visibility>0 && v.isShown())v.postInvalidateDelayed(config.glass()?1000/config.range("glassFps",15,60):8);
+                                if((config.animated() || config.glass()) && visibility>0 && config.get("opacity")>0 && v.isShown())v.postInvalidateDelayed(config.glass()?1000/config.range("glassFps",15,60):8);
                                 return null;
                             }
                         }
@@ -436,6 +436,7 @@ public final class NavModule extends XposedModule {
         fade.setInterpolator(new PathInterpolator(0.25f, 0.1f, 0.25f, 1f));
         fade.addUpdateListener(animation -> {
             visibility = (Float) animation.getAnimatedValue();
+            if(visibility<=0f&&config.glass())backdrop.clear();
             for (PillVisual visual : visuals.values()) render(visual);
             for(View v:states.keySet())if(v!=null && !(v.getBackground() instanceof LayerDrawable)){v.invalidate();State st=states.get(v);if(st!=null&&st.overlay!=null)st.overlay.invalidateSelf();}
         });
@@ -479,6 +480,7 @@ public final class NavModule extends XposedModule {
             filter.addAction(Intent.ACTION_USER_PRESENT);
             systemContext.registerReceiver(new android.content.BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
+                    if(Intent.ACTION_SCREEN_OFF.equals(intent.getAction()))backdrop.clear();
                     main.removeCallbacks(refreshTask);
                     main.post(refreshTask);
                 }
@@ -546,7 +548,7 @@ public final class NavModule extends XposedModule {
                         ||config.get("landscape")!=next.get("landscape")
                         ||config.get("thickness")!=next.get("thickness")
                         ||config.get("bottom")!=next.get("bottom");
-                    if(config.glass()&&!next.glass())backdrop.clear();
+                    if(config.glass()&&(!next.glass()||geometryChanged||next.get("opacity")==0))backdrop.clear();
                     config=next;
                     if (!config.hideHome()) fadeTo(1f,160);
                     else if (onHome) fadeTo(0f,220);
@@ -564,7 +566,7 @@ public final class NavModule extends XposedModule {
     }
 
     private void drawMaterial(Canvas c,RectF r,PillPainter normal,GlassPainter glass,View owner,float dark,int alpha){
-        if(config.glass() && alpha>0 && owner!=null && owner.getWindowVisibility()==View.VISIBLE){
+        if(config.glass() && alpha>0 && config.get("opacity")>0 && owner!=null && owner.getWindowVisibility()==View.VISIBLE){
             NavBackdrop.Frame frame=backdrop.request(owner,r,config);
             if(glass.draw(c,r,config,dark,alpha,owner,frame))return;
             glass.clear();
@@ -587,7 +589,7 @@ public final class NavModule extends XposedModule {
             rect.set(getBounds());
             drawMaterial(canvas,rect,painter,glass,owner.get(),visual.dark,getAlpha());
             View v=owner.get();
-            if((config.animated()||config.glass())&&getAlpha()>0&&isVisible()&&v!=null&&v.isShown()&&v.getWindowVisibility()==View.VISIBLE){
+            if((config.animated()||config.glass())&&getAlpha()>0&&config.get("opacity")>0&&isVisible()&&v!=null&&v.isShown()&&v.getWindowVisibility()==View.VISIBLE){
                 unscheduleSelf(frame);
                 scheduleSelf(frame,SystemClock.uptimeMillis()+(config.glass()?1000/config.range("glassFps",15,60):8));
             }
@@ -633,7 +635,7 @@ public final class NavModule extends XposedModule {
             int alpha=Math.round(nativeAlpha*Math.max(0f,Math.min(1f,a)));
             rect.set(getBounds());
             drawMaterial(c,rect,painter,glass,root.get(),dark,alpha);
-            if((config.animated()||config.glass())&&alpha>0){
+            if((config.animated()||config.glass())&&alpha>0&&config.get("opacity")>0){
                 unscheduleSelf(frame);scheduleSelf(frame,SystemClock.uptimeMillis()+(config.glass()?1000/config.range("glassFps",15,60):8));
             }
         }
