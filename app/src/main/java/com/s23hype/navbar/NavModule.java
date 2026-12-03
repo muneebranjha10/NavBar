@@ -19,6 +19,8 @@ import io.github.libxposed.api.XposedModule;
 
 public final class NavModule extends XposedModule {
     private static final String TAG = "S23NavBar";
+    // Soft contrast endpoints: retain Samsung dark-intensity interpolation.
+    private static final int LIGHT = 0xffdedede, DARK = 0xff383838;
     private static final String PREFIX = "com.android.systemui.navigationbar.gestural.";
     private static final String HOME = PREFIX + "NavigationHandle";
     private static final String HINT = PREFIX + "NavigationHintHandle";
@@ -31,7 +33,8 @@ public final class NavModule extends XposedModule {
     private static final class State {
         Drawable background;
         Drawable effect;
-        int w, h, margin, originalWidth = Integer.MIN_VALUE;
+        int w, h, margin, offset, originalWidth = Integer.MIN_VALUE;
+        boolean landscape;
         boolean logged, pending;
     }
 
@@ -48,7 +51,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.3 installed NavigationHandle.setImageDrawable");
+            Log.i(TAG, "0.4 installed NavigationHandle.setImageDrawable");
             try {
                 radius = field(type, "mRadius");
                 bottom = field(type, "mBottom");
@@ -72,7 +75,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.3 installed NavigationHintHandle.setCurrentRotation");
+            Log.i(TAG, "0.4 installed NavigationHintHandle.setCurrentRotation");
         } catch (Throwable e) { report(e); }
     }
 
@@ -100,7 +103,7 @@ public final class NavModule extends XposedModule {
             states.put(v, state);
             final State saved = state;
             v.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob) -> {
-                if (r-l != or-ol || b-t != ob-ot) schedule(view, saved);
+                if (l != ol || t != ot || r != or || b != ob) schedule(view, saved);
             });
             v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                 public void onViewAttachedToWindow(View view) { schedule(view, saved); }
@@ -135,62 +138,80 @@ public final class NavModule extends XposedModule {
 
     private void apply(View v, State s) throws ReflectiveOperationException {
         if (!v.isAttachedToWindow() || v.getWidth() <= 0 || v.getHeight() <= 0) return;
-        // Portrait only for this test. Preserve side-mounted and rotated hints.
-        if (v.getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT) {
-            ViewGroup.LayoutParams lp = v.getLayoutParams();
-            if (lp != null && s.originalWidth != Integer.MIN_VALUE && lp.width != s.originalWidth) {
-                lp.width = s.originalWidth;
-                v.setLayoutParams(lp);
-            }
-            return;
-        }
+        boolean landscape = v.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        // Side-mounted navigation windows cannot draw a bottom indicator; leave them stock.
+        if (v.getHeight() > v.getWidth()) return;
         int screen = displayWidth(v);
-        int target = Math.round(screen * 142.1f / 393f);
+        int target = Math.round(screen * (landscape ? 160f : 142.1f) / 393f);
         int thickness = Math.max(2, Math.round(screen * 5f / 393f));
-        int margin = Math.max(0, Math.round(screen * 8f / 393f));
+        int margin = Math.max(0, Math.round(screen * (landscape ? 5f : 8f) / 393f));
         Drawable bg = v.getBackground();
         boolean layered = bg instanceof LayerDrawable && DRAWABLE.equals(bg.getClass().getName());
         boolean canvas = HOME.equals(v.getClass().getName()) && radius != null && radius.getFloat(v) > 0;
         if (!layered && !canvas) return;
 
+        // Center relative to the physical display rather than a cutout-offset nav container.
+        // Keep the native input monitor, window flags and gesture insets untouched.
+        int[] pos = new int[2];
+        v.getLocationOnScreen(pos);
+        int fullWidth = v.getResources().getDisplayMetrics().widthPixels;
+        if (v.getDisplay() != null) {
+            Point real = new Point();
+            v.getDisplay().getRealSize(real);
+            if (real.x > 0) fullWidth = real.x;
+        }
+        int centerOffset = fullWidth / 2 - (pos[0] + v.getWidth() / 2);
+        if (!landscape) centerOffset = 0;
         ViewGroup.LayoutParams lp = v.getLayoutParams();
         if (lp != null && lp.width > 0 && v.getParent() instanceof ViewGroup) {
             ViewGroup parent = (ViewGroup) v.getParent();
-            if (lp.width < target && parent.getWidth() >= target) {
+            int desired = Math.min(parent.getWidth(), target + (layered ? 2 * Math.abs(centerOffset) : 0));
+            if (desired >= target && lp.width != desired) {
                 if (s.originalWidth == Integer.MIN_VALUE) s.originalWidth = lp.width;
-                lp.width = target;
+                lp.width = desired;
                 v.setLayoutParams(lp);
             }
         }
 
         int w = Math.min(v.getWidth(), target);
+        int offset = layered ? Math.max(-(v.getWidth()-w)/2, Math.min((v.getWidth()-w)/2, centerOffset)) : 0;
         int h = Math.min(v.getHeight(), thickness);
         int m = Math.min(margin, Math.max(0, v.getHeight()-h));
         Drawable effect = HINT.equals(v.getClass().getName()) && ((ViewGroup)v).getChildCount() > 0
                 ? ((ViewGroup)v).getChildAt(0).getBackground() : null;
-        if (s.background == bg && s.effect == effect && s.w == w && s.h == h && s.margin == m) return;
+        if (s.background == bg && s.effect == effect && s.w == w && s.h == h && s.margin == m && s.offset == offset && s.landscape == landscape) return;
         if (layered) {
-            style((LayerDrawable) bg, w, h, m);
+            style((LayerDrawable) bg, w, h, m, offset);
             // Keep Samsung's animated visual-indicator child, including native scale/alpha.
             if (effect instanceof LayerDrawable && DRAWABLE.equals(effect.getClass().getName())) {
-                style((LayerDrawable) effect, w, h, m);
+                style((LayerDrawable) effect, w, h, m, offset);
             }
         } else {
             radius.setFloat(v, h / 2f);
             bottom.setFloat(v, m);
-            lightColor.setInt(v, Color.WHITE);
-            darkColor.setInt(v, Color.BLACK);
+            lightColor.setInt(v, LIGHT);
+            darkColor.setInt(v, DARK);
+            // Refresh cached canvas color immediately, even if dark intensity hasn't changed.
+            android.graphics.Paint p = (android.graphics.Paint) paint.get(v);
+            if (p != null) {
+                float t = field(v.getClass(), "mDarkIntensity").getFloat(v);
+                if (!Float.isNaN(t)) {
+                    int alpha = p.getAlpha();
+                    p.setColor((Integer) android.animation.ArgbEvaluator.getInstance().evaluate(Math.max(0f, Math.min(1f, t)), LIGHT, DARK));
+                    p.setAlpha(alpha);
+                }
+            }
         }
-        s.background = bg; s.effect = effect; s.w = w; s.h = h; s.margin = m;
+        s.background = bg; s.effect = effect; s.w = w; s.h = h; s.margin = m; s.offset = offset; s.landscape = landscape;
         v.invalidate();
         if (!s.logged) {
             s.logged = true;
-            Log.i(TAG, "0.3 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
-                    + " bottom=" + m + " targetWidth=" + target);
+            Log.i(TAG, "0.4 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
+                    + " bottom=" + m + " targetWidth=" + target + " landscape=" + landscape + " centerOffset=" + offset);
         }
     }
 
-    private static void style(LayerDrawable layers, int w, int h, int m) {
+    private static void style(LayerDrawable layers, int w, int h, int m, int offset) {
         if (layers.getNumberOfLayers() != 2) return;
         layers.setPaddingMode(LayerDrawable.PADDING_MODE_STACK);
         for (int i=0; i<2; i++) {
@@ -198,13 +219,13 @@ public final class NavModule extends XposedModule {
             if (original == null) return;
             int alpha = original.getAlpha();
             GradientDrawable pill = new GradientDrawable();
-            pill.setColor(i == 0 ? Color.WHITE : Color.BLACK);
+            pill.setColor(i == 0 ? LIGHT : DARK);
             pill.setCornerRadius(h / 2f);
             pill.setSize(w, h);
             pill.setAlpha(alpha);
             layers.setDrawable(i, pill);
             layers.setLayerGravity(i, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            layers.setLayerInset(i, 0, 0, 0, m);
+            layers.setLayerInset(i, Math.max(0, 2*offset), 0, Math.max(0, -2*offset), m);
             layers.setLayerWidth(i, w);
             layers.setLayerHeight(i, h);
         }
@@ -221,7 +242,7 @@ public final class NavModule extends XposedModule {
     private void report(Throwable error) {
         if (!failureLogged) {
             failureLogged = true;
-            Log.w(TAG, "0.3 hook error; native behavior retained where possible", error);
+            Log.w(TAG, "0.4 hook error; native behavior retained where possible", error);
         }
     }
 }
