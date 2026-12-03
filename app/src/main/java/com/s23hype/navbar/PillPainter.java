@@ -9,12 +9,8 @@ import android.graphics.Shader;
 import android.os.SystemClock;
 
 final class PillPainter {
-    private static final int[] RAINBOW={0xffff3050,0xffffc233,0xff5cfa72,0xff00d8ff,0xff4355ff,0xffdd44fa,0xffff3050};
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix matrix=new Matrix();
-    private final float[] hsv={0,0.85f,1f};
-    private LinearGradient wave;
-    private float waveWidth=-1;
     private LinearGradient fade;
     private float fadeWidth=-1;
     private int fadeA,fadeB;
@@ -44,20 +40,6 @@ final class PillPainter {
         paint.setColor(adaptive(c,dark));
         switch(style) {
             case 1: {
-                if(wave==null||waveWidth!=r.width()) {
-                    waveWidth=r.width();
-                    wave=new LinearGradient(0,0,waveWidth,0,RAINBOW,null,Shader.TileMode.REPEAT);
-                }
-                float t=phase(c.range("wave",10,500));
-                matrix.setTranslate(r.left+(c.get("direction")==0?t:-t)*waveWidth,r.top);
-                wave.setLocalMatrix(matrix);
-                paint.setColor(Color.WHITE);paint.setShader(wave);
-                break;
-            }
-            case 2:
-                hsv[0]=phase(c.range("spectrum",10,500))*360f;
-                paint.setColor(Color.HSVToColor(hsv));break;
-            case 3: {
                 if(fade==null||fadeWidth!=r.width()||fadeA!=a||fadeB!=b){
                     fadeWidth=r.width();fadeA=a;fadeB=b;
                     fade=new LinearGradient(0,0,fadeWidth,0,a,b,Shader.TileMode.MIRROR);
@@ -67,10 +49,6 @@ final class PillPainter {
                 paint.setColor(Color.WHITE);paint.setShader(fade);
                 break;
             }
-            case 4:
-                paint.setColor(a);
-                alpha=Math.round(alpha*(0.18f+0.82f*(1f-(float)Math.cos(phase(c.range("breathing",20,1000))*2*Math.PI))/2f));break;
-            case 5:paint.setColor(a);break;
             default:break;
         }
         paint.setAlpha(alpha);
