@@ -15,7 +15,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.animation.PathInterpolator;
 import java.lang.reflect.Proxy;
-import java.util.ArrayList;
 import java.util.List;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
@@ -47,7 +46,8 @@ public final class NavModule extends XposedModule {
     private Handler main;
     private Context systemContext;
     private Object taskListener;
-    private boolean taskRegistrationAttempted, onHome;
+    private boolean taskRegistrationAttempted, onHome, contrastHookReady;
+    private final ArgbEvaluator contrastEvaluator = new ArgbEvaluator();
     private float visibility = 1f;
     private ValueAnimator fade;
     private final Runnable refreshTask = this::updateTopTask;
@@ -218,7 +218,7 @@ public final class NavModule extends XposedModule {
                 ? ((ViewGroup)v).getChildAt(0).getBackground() : null;
         if (s.background == bg && s.effect == effect && s.w == w && s.h == h && s.margin == m && s.offset == offset && s.landscape == landscape) return;
         if (layered) {
-            ensureTaskListener(v);
+            if (contrastHookReady) ensureTaskListener(v);
             style((LayerDrawable) bg, w, h, m, offset);
             // Keep Samsung's animated visual-indicator child, including native scale/alpha.
             if (effect instanceof LayerDrawable && DRAWABLE.equals(effect.getClass().getName())) {
@@ -269,10 +269,10 @@ public final class NavModule extends XposedModule {
             if (original == null) return;
             GradientDrawable pill = new GradientDrawable();
             children[i] = pill;
-            pill.setColor(i == 0 ? LIGHT : Color.TRANSPARENT);
+            pill.setColor(i == 0 ? LIGHT : (contrastHookReady ? Color.TRANSPARENT : DARK));
             pill.setCornerRadius(h / 2f);
             pill.setSize(w, h);
-            pill.setAlpha(i == 0 ? 255 : 0);
+            pill.setAlpha(contrastHookReady ? (i == 0 ? 255 : 0) : original.getAlpha());
             layers.setDrawable(i, pill);
             layers.setLayerGravity(i, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             layers.setLayerInset(i, Math.max(0, 2*offset), 0, Math.max(0, -2*offset), m);
@@ -280,8 +280,10 @@ public final class NavModule extends XposedModule {
             layers.setLayerHeight(i, h);
         }
         PillVisual visual = new PillVisual(children[0], children[1], dark);
-        visuals.put(layers, visual);
-        render(visual);
+        if (contrastHookReady) {
+            visuals.put(layers, visual);
+            render(visual);
+        }
         // Force LayerDrawable to recalculate the child bounds even when the
         // outer view hasn't been resized.
         Rect bounds = new Rect(layers.getBounds());
@@ -310,6 +312,7 @@ public final class NavModule extends XposedModule {
                 } catch (Throwable error) { report(error); }
                 return result;
             });
+            contrastHookReady = true;
         } catch (Throwable error) { Log.w(TAG, "Contrast hook unavailable", error); }
 
         // The native gesture callback only affects indicator visibility, never input.
@@ -331,7 +334,7 @@ public final class NavModule extends XposedModule {
 
     private void render(PillVisual visual) {
         float dark = Math.max(0f, Math.min(1f, visual.dark));
-        int color = (Integer) new ArgbEvaluator().evaluate(dark, LIGHT, DARK);
+        int color = (Integer) contrastEvaluator.evaluate(dark, LIGHT, DARK);
         if (visual.color != color) {
             visual.primary.setColor(color);
             visual.color = color;
@@ -357,7 +360,7 @@ public final class NavModule extends XposedModule {
         fade.setInterpolator(new PathInterpolator(0.25f, 0.1f, 0.25f, 1f));
         fade.addUpdateListener(animation -> {
             visibility = (Float) animation.getAnimatedValue();
-            for (PillVisual visual : new ArrayList<>(visuals.values())) render(visual);
+            for (PillVisual visual : visuals.values()) render(visual);
         });
         fade.start();
     }
