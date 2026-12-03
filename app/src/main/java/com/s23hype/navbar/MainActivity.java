@@ -62,7 +62,13 @@ public final class MainActivity extends Activity {
         reset.setOnClickListener(v->{PillConfig.reset(this);recreate();});section.addView(reset);
         TextView credit=label("s23_hype  •  Phase 1",12,MUTED);credit.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=dp(22);root.addView(credit,cp);
+        scroll.setOnApplyWindowInsetsListener((v,insets)->{
+            android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+            return insets;
+        });
         setContentView(scroll);
+        scroll.requestApplyInsets();
     }
     private TextView label(String s,int size,int color){
         TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);return t;
@@ -101,7 +107,7 @@ public final class MainActivity extends Activity {
         row.addView(sp,new LinearLayout.LayoutParams(dp(154),-2));section.addView(row);line();
     }
     private String value(int n,String unit){
-        return "s".equals(unit)?String.format(Locale.US,"%.2f s",n/100f):"".equals(unit)?String.format(Locale.US,"%.2f%%",n/1f):n+" "+unit;
+        return "s".equals(unit)?String.format(Locale.US,"%.2f s",n/100f):"".equals(unit)?String.format(Locale.US,"%.2f%% of screen",n/100f):n+" "+unit;
     }
     private void slider(String title,String key,int min,int max,String unit){
         LinearLayout col=new LinearLayout(this);col.setOrientation(LinearLayout.VERTICAL);col.setPadding(0,dp(12),0,dp(6));
