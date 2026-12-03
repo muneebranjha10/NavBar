@@ -36,12 +36,57 @@ final class NavBackdrop {
     private boolean pending;
     private Object listener;
     private boolean warned;
+    private final int[] xy=new int[2];
+    private final Point size=new Point();
+    private final Rect requestedCrop=new Rect();
+    private java.lang.ref.WeakReference<View> cachedRoot;
+    private Method rootMethod,surfaceMethod;
+    private KeyguardManager keyguard;
+    private PowerManager power;
+    private CaptureApi api;
+    private final class CaptureApi {
+        final Constructor<?> builder,listener;
+        final Method crop,scale,exclude,secure,protectedContent,build,capture;
+        final Object wm;
+        CaptureApi(String prefix)throws Exception {
+            Class<?> b=lookup(prefix,"$CaptureArgs$Builder"),l=lookup(prefix,"$ScreenCaptureListener");
+            builder=b.getDeclaredConstructor();builder.setAccessible(true);
+            listener=l.getDeclaredConstructor(ObjIntConsumer.class);listener.setAccessible(true);
+            crop=method(b,"setSourceCrop",Rect.class);scale=method(b,"setFrameScale",float.class);
+            exclude=method(b,"setExcludeLayers",SurfaceControl[].class);
+            secure=method(b,"setCaptureSecureLayers",boolean.class);
+            protectedContent=optional(b,"setAllowProtected",boolean.class);
+            build=method(b,"build");
+            Method get=method(Class.forName("android.view.WindowManagerGlobal"),"getWindowManagerService");
+            wm=get.invoke(null);
+            Method found=null;
+            for(Method m:wm.getClass().getMethods()){
+                Class<?>[] a=m.getParameterTypes();
+                if(m.getName().equals("captureDisplay")&&a.length==3&&a[0]==int.class&&a[1].isAssignableFrom(build.getReturnType())&&a[2].isAssignableFrom(l)){found=m;break;}
+            }
+            if(found==null)throw new NoSuchMethodException("captureDisplay");
+            found.setAccessible(true);capture=found;
+        }
+    }
+    private static Method method(Class<?> type,String name,Class<?>... args)throws NoSuchMethodException{
+        for(Class<?> c=type;c!=null;c=c.getSuperclass())try{Method m=c.getDeclaredMethod(name,args);m.setAccessible(true);return m;}catch(NoSuchMethodException ignored){}
+        Method m=type.getMethod(name,args);m.setAccessible(true);return m;
+    }
+    private static Method optional(Class<?> type,String name,Class<?>... args){try{return method(type,name,args);}catch(Throwable e){return null;}}
+    private CaptureApi captureApi()throws Exception{
+        if(api!=null)return api;
+        Exception error=null;
+        for(String prefix:new String[]{"android.window.ScreenCaptureInternal","android.window.ScreenCapture"}){
+            try{api=new CaptureApi(prefix);return api;}catch(Exception e){error=e;}
+        }
+        throw error==null?new IllegalStateException("Capture API unavailable"):error;
+    }
 
     void clear(){
         latest=null;lastSurface=null;pending=false;listener=null;token++;
     }
     private static Object invoke(Object target,String name,Class<?>[] types,Object... args)throws Exception{
-        Method m=target.getClass().getMethod(name,types);m.setAccessible(true);return m.invoke(target,args);
+        return method(target.getClass(),name,types).invoke(target,args);
     }
     private static Object noArgs(Object target,String name)throws Exception{
         return invoke(target,name,new Class<?>[0]);
@@ -54,18 +99,19 @@ final class NavBackdrop {
         if(owner==null||!owner.isAttachedToWindow()||!owner.isShown()||owner.getDisplay()==null
                 ||owner.getDisplay().getDisplayId()!=0||!cfg.glass())return null;
         Context ctx=owner.getContext();
-        KeyguardManager kg=ctx.getSystemService(KeyguardManager.class);
-        PowerManager power=ctx.getSystemService(PowerManager.class);
-        if(kg==null||kg.isKeyguardLocked()||power==null||!power.isInteractive()){
+        if(keyguard==null)keyguard=ctx.getSystemService(KeyguardManager.class);
+        if(power==null)power=ctx.getSystemService(PowerManager.class);
+        if(keyguard==null||keyguard.isKeyguardLocked()||power==null||!power.isInteractive()){
             if(latest!=null||pending)clear();
             return null;
         }
         long now=SystemClock.uptimeMillis();
         if(now<disabledUntil)return null;
-        int[] xy=new int[2];owner.getLocationOnScreen(xy);
-        Point size=new Point();owner.getDisplay().getRealSize(size);
+        owner.getLocationOnScreen(xy);
+        owner.getDisplay().getRealSize(size);
         int pad=Math.max(24,cfg.range("blur",0,30)*2+16);
-        Rect crop=new Rect(Math.max(0,(int)Math.floor(local.left+xy[0])-pad),
+        Rect crop=requestedCrop;
+        crop.set(Math.max(0,(int)Math.floor(local.left+xy[0])-pad),
             Math.max(0,(int)Math.floor(local.top+xy[1])-pad),
             Math.min(size.x,(int)Math.ceil(local.right+xy[0])+pad),
             Math.min(size.y,(int)Math.ceil(local.bottom+xy[1])+pad));
@@ -73,8 +119,15 @@ final class NavBackdrop {
         // Do not sample another window or the nav bar itself. Refuse capture if exclusion is unavailable.
         SurfaceControl surface;
         try{
-            Object root=noArgs(owner,"getViewRootImpl");
-            surface=(SurfaceControl)noArgs(root,"getSurfaceControl");
+            View rootView=owner.getRootView();
+            if(cachedRoot==null||cachedRoot.get()!=rootView||lastSurface==null||!lastSurface.isValid()){
+                if(rootMethod==null)rootMethod=method(View.class,"getViewRootImpl");
+                Object root=rootMethod.invoke(rootView);
+                if(root==null)return null;
+                if(surfaceMethod==null)surfaceMethod=method(root.getClass(),"getSurfaceControl");
+                surface=(SurfaceControl)surfaceMethod.invoke(root);
+                cachedRoot=new java.lang.ref.WeakReference<>(rootView);
+            }else surface=lastSurface;
             if(surface==null||!surface.isValid())return null;
         }catch(Throwable e){fail(e);return null;}
         if(lastSurface!=null&&!lastSurface.equals(surface))clear();
@@ -86,10 +139,12 @@ final class NavBackdrop {
             }
             requested=now;pending=true;
             int id=++token;
-            worker.post(()->capture(id,crop,surface));
+            Rect immutableCrop=new Rect(crop);
+            SurfaceControl target=surface;
+            worker.post(()->capture(id,immutableCrop,target));
         }
         Frame f=latest;
-        return f!=null&&now-f.time<=250&&f.crop.equals(crop)?f:null;
+        return f!=null&&now-f.time<=180&&f.crop.contains(Math.round(local.left+xy[0]),Math.round(local.top+xy[1]),Math.round(local.right+xy[0]),Math.round(local.bottom+xy[1]))?f:null;
     }
     private void fail(Throwable e){
         clear();disabledUntil=SystemClock.uptimeMillis()+5000;
@@ -97,21 +152,14 @@ final class NavBackdrop {
     }
     private void capture(int id,Rect crop,SurfaceControl surface){
         try{
-            String prefix="android.window.ScreenCapture";
-            Class<?> builder;
-            try{builder=lookup(prefix,"$CaptureArgs$Builder");}
-            catch(ClassNotFoundException e){prefix="android.window.ScreenCaptureInternal";builder=lookup(prefix,"$CaptureArgs$Builder");}
-            Constructor<?> ctor=builder.getDeclaredConstructor();ctor.setAccessible(true);
-            Object args=ctor.newInstance();
-            invoke(args,"setSourceCrop",new Class<?>[]{Rect.class},crop);
-            invoke(args,"setFrameScale",new Class<?>[]{float.class},0.5f);
-            invoke(args,"setExcludeLayers",new Class<?>[]{SurfaceControl[].class},(Object)new SurfaceControl[]{surface});
-            // Default is false; explicitly set it on platforms exposing the setter.
-            try{invoke(args,"setCaptureSecureLayers",new Class<?>[]{boolean.class},false);}catch(NoSuchMethodException ignored){}
-            try{invoke(args,"setAllowProtected",new Class<?>[]{boolean.class},false);}catch(NoSuchMethodException ignored){}
-            Object built=noArgs(args,"build");
-            Class<?> lc=lookup(prefix,"$ScreenCaptureListener");
-            Constructor<?> listenerCtor=lc.getDeclaredConstructor(ObjIntConsumer.class);listenerCtor.setAccessible(true);
+            CaptureApi adapter=captureApi();
+            Object args=adapter.builder.newInstance();
+            adapter.crop.invoke(args,crop);
+            adapter.scale.invoke(args,0.5f);
+            adapter.exclude.invoke(args,(Object)new SurfaceControl[]{surface});
+            adapter.secure.invoke(args,false);
+            if(adapter.protectedContent!=null)adapter.protectedContent.invoke(args,false);
+            Object built=adapter.build.invoke(args);
             ObjIntConsumer<Object> callback=(buffer,status)->{
                 Bitmap bitmap=null;
                 HardwareBuffer hw=null;
@@ -131,19 +179,9 @@ final class NavBackdrop {
                     if(result==null)disabledUntil=SystemClock.uptimeMillis()+1000;
                 });
             };
-            Object localListener=listenerCtor.newInstance(callback);
+            Object localListener=adapter.listener.newInstance(callback);
             main.post(()->{if(id==token&&pending)listener=localListener;});
-            Method service=Class.forName("android.view.WindowManagerGlobal").getDeclaredMethod("getWindowManagerService");
-            service.setAccessible(true);Object wm=service.invoke(null);
-            Method capture=null;
-            for(Method m:wm.getClass().getMethods()){
-                if(m.getName().equals("captureDisplay")&&m.getParameterCount()==3&&m.getParameterTypes()[0]==int.class
-                    &&m.getParameterTypes()[1].isInstance(built)&&m.getParameterTypes()[2].isInstance(localListener)){
-                    capture=m;break;
-                }
-            }
-            if(capture==null)throw new NoSuchMethodException("captureDisplay");
-            capture.setAccessible(true);capture.invoke(wm,0,built,localListener);
+            adapter.capture.invoke(adapter.wm,0,built,localListener);
         }catch(Throwable e){main.post(()->{if(id==token)fail(e);});}
     }
 }
