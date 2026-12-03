@@ -107,7 +107,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.7 installed NavigationHandle.setImageDrawable");
+            Log.i(TAG, "0.9 installed NavigationHandle.setImageDrawable");
             try {
                 radius = field(type, "mRadius");
                 bottom = field(type, "mBottom");
@@ -121,6 +121,7 @@ public final class NavModule extends XposedModule {
                         if (v != null && radius.getFloat(v) > 0 && !(v.getBackground() instanceof LayerDrawable)) {
                             State st = states.get(v);
                             if (st == null) register(v);
+                            else if (st.overlay != null && st.overlay.canRender()) { return null; }
                             else if (st.w > 0 && st.h > 0 && v.isAttachedToWindow()
                                     && v.getWidth() >= v.getHeight()) {
                                 Canvas c = (Canvas) chain.getArg(0);
@@ -149,7 +150,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.7 installed NavigationHintHandle.setCurrentRotation");
+            Log.i(TAG, "0.9 installed NavigationHintHandle.setCurrentRotation");
         } catch (Throwable e) { report(e); }
         // The Samsung nav view may re-inflate the active handle on rotation.
         // Discover only its visible/current children after native layout completes.
@@ -157,13 +158,13 @@ public final class NavModule extends XposedModule {
             Class<?> bar=Class.forName("com.android.systemui.navigationbar.views.SamsungNavigationBarView",false,cl);
             hook(bar.getDeclaredMethod("onLayout",boolean.class,int.class,int.class,int.class,int.class)).intercept(chain -> {
                 Object result=chain.proceed();
-                try { if(Boolean.TRUE.equals(chain.getArg(0))) scanHandles((View)chain.getThisObject()); }
+                try { scanHandles((View)chain.getThisObject()); }
                 catch(Throwable e){report(e);}
                 return result;
             });
             hook(bar.getDeclaredMethod("reorient")).intercept(chain -> {
                 Object result=chain.proceed();
-                try { scanHandles((View)chain.getThisObject()); }catch(Throwable e){report(e);}
+                try { View barView=(View)chain.getThisObject(); scanHandles(barView); barView.post(()->{try{scanHandles(barView);}catch(Throwable e){report(e);}}); }catch(Throwable e){report(e);}
                 return result;
             });
         }catch(Throwable e){Log.w(TAG,"Rotation discovery hooks unavailable",e);}
@@ -254,7 +255,8 @@ public final class NavModule extends XposedModule {
         boolean layered = bg instanceof LayerDrawable && DRAWABLE.equals(bg.getClass().getName());
         boolean canvas = HOME.equals(v.getClass().getName()) && radius != null && radius.getFloat(v) > 0;
         if (!layered && !canvas) { removeOverlay(s); return; }
-        boolean rootReady = landscape && layered && contrastHookReady && prepareOverlay(v,s,target,thickness,margin);
+        boolean rootReady = landscape && ((layered && contrastHookReady) || (!layered && canvas)) && prepareOverlay(v,s,target,thickness,margin);
+        if(rootReady) s.overlay.canvasState=layered?null:s;
         if (!rootReady) removeOverlay(s);
 
         // Center relative to the physical display rather than a cutout-offset nav container.
@@ -323,7 +325,7 @@ public final class NavModule extends XposedModule {
         v.invalidate();
         if (!s.logged || orientationChanged) {
             s.logged = true;
-            Log.i(TAG, "0.7 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
+            Log.i(TAG, "0.9 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
                     + " bottom=" + m + " targetWidth=" + target + " landscape=" + landscape + " centerOffset=" + offset);
         }
     }
@@ -383,7 +385,8 @@ public final class NavModule extends XposedModule {
                     PillVisual visual = visuals.get((LayerDrawable) chain.getThisObject());
                     if (visual != null) {
                         // Native code has just written the dark layer's alpha.
-                        visual.dark = visual.secondary.getAlpha() / 255f;
+                        Object intensity=chain.getArg(0);
+                        visual.dark=intensity instanceof Number?Math.max(0f,Math.min(1f,((Number)intensity).floatValue())):visual.secondary.getAlpha()/255f;
                         visual.opacity = -1;
                         render(visual);
                     }
@@ -434,7 +437,7 @@ public final class NavModule extends XposedModule {
         fade.addUpdateListener(animation -> {
             visibility = (Float) animation.getAnimatedValue();
             for (PillVisual visual : visuals.values()) render(visual);
-            for(View v:states.keySet())if(v!=null && !(v.getBackground() instanceof LayerDrawable))v.invalidate();
+            for(View v:states.keySet())if(v!=null && !(v.getBackground() instanceof LayerDrawable)){v.invalidate();State st=states.get(v);if(st!=null&&st.overlay!=null)st.overlay.invalidateSelf();}
         });
         fade.start();
     }
@@ -481,7 +484,7 @@ public final class NavModule extends XposedModule {
                 }
             }, filter, Context.RECEIVER_NOT_EXPORTED);
             main.post(refreshTask);
-            Log.i(TAG, "0.7 task visibility listener registered");
+            Log.i(TAG, "0.9 task visibility listener registered");
         } catch (Throwable error) { Log.w(TAG, "Home fade unavailable; keep native visibility", error); }
     }
 
@@ -502,7 +505,7 @@ public final class NavModule extends XposedModule {
             onHome = next;
             main.removeCallbacks(endGesture);
             fadeTo(onHome && config.hideHome() ? 0f : 1f, onHome ? 220 : 160);
-            Log.i(TAG, "0.7 home indicator visibility: " + (onHome ? "hidden" : "shown"));
+            Log.i(TAG, "0.9 home indicator visibility: " + (onHome ? "hidden" : "shown"));
         } catch (Throwable error) {
             onHome = false;
             fadeTo(1f, 160);
@@ -561,7 +564,7 @@ public final class NavModule extends XposedModule {
     }
 
     private void drawMaterial(Canvas c,RectF r,PillPainter normal,GlassPainter glass,View owner,float dark,int alpha){
-        if(config.glass() && alpha>0){
+        if(config.glass() && alpha>0 && owner!=null && owner.getWindowVisibility()==View.VISIBLE){
             NavBackdrop.Frame frame=backdrop.request(owner,r,config);
             if(glass.draw(c,r,config,dark,alpha,owner,frame))return;
             glass.clear();
@@ -579,11 +582,12 @@ public final class NavModule extends XposedModule {
         PillVisual visual;
         RootPill overlay;
         @Override public void draw(Canvas canvas) {
-            if (overlay!=null && overlay.canRender()) return;
+            if (overlay!=null && overlay.canRender()) { unscheduleSelf(frame); glass.clear(); return; }
             if (visual==null) { super.draw(canvas);return; }
             rect.set(getBounds());
             drawMaterial(canvas,rect,painter,glass,owner.get(),visual.dark,getAlpha());
-            if((config.animated()||config.glass())&&getAlpha()>0&&isVisible()){
+            View v=owner.get();
+            if((config.animated()||config.glass())&&getAlpha()>0&&isVisible()&&v!=null&&v.isShown()&&v.getWindowVisibility()==View.VISIBLE){
                 unscheduleSelf(frame);
                 scheduleSelf(frame,SystemClock.uptimeMillis()+(config.glass()?1000/config.range("glassFps",15,60):8));
             }
@@ -599,16 +603,17 @@ public final class NavModule extends XposedModule {
         final RectF rect=new RectF();
         final Runnable frame=this::invalidateSelf;
         PillVisual visual;
+        State canvasState;
         boolean active=true;
         RootPill(View source,View root){this.source=new WeakReference<>(source);this.root=new WeakReference<>(root);}
         boolean canRender(){
             View v=source.get(),r=root.get();
-            return active&&v!=null&&r!=null&&v.isAttachedToWindow()&&v.isShown()
-                &&r.isShown()&&v.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE
+            return active&&(visual!=null||canvasState!=null)&&v!=null&&r!=null&&v.isAttachedToWindow()&&v.isShown()
+                &&r.isShown()&&v.getWindowVisibility()==View.VISIBLE&&v.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE
                 &&!getBounds().isEmpty();
         }
         @Override public void draw(Canvas c){
-            if(!canRender()||visual==null)return;
+            if(!canRender()){glass.clear();unscheduleSelf(frame);return;}
             View v=source.get();
             float a=1f;
             for(View child=v;child!=null;){
@@ -616,11 +621,20 @@ public final class NavModule extends XposedModule {
                 if(child==root.get()||!(child.getParent() instanceof View))break;
                 child=(View)child.getParent();
             }
-            int alpha=Math.round(visual.primary.getAlpha()*Math.max(0f,Math.min(1f,a)));
+            float dark=0f;
+            int nativeAlpha=255;
+            if(canvasState!=null) {
+                try {
+                    dark=canvasDark.getFloat(v);
+                    android.graphics.Paint p=(android.graphics.Paint)paint.get(v);
+                    nativeAlpha=Math.round((p==null?255:p.getAlpha())*visibility);
+                }catch(Throwable error){report(error);}
+            }else if(visual!=null){dark=visual.dark;nativeAlpha=visual.primary.getAlpha();}
+            int alpha=Math.round(nativeAlpha*Math.max(0f,Math.min(1f,a)));
             rect.set(getBounds());
-            drawMaterial(c,rect,painter,glass,root.get(),visual.dark,alpha);
+            drawMaterial(c,rect,painter,glass,root.get(),dark,alpha);
             if((config.animated()||config.glass())&&alpha>0){
-                unscheduleSelf(frame);scheduleSelf(frame,SystemClock.uptimeMillis()+8);
+                unscheduleSelf(frame);scheduleSelf(frame,SystemClock.uptimeMillis()+(config.glass()?1000/config.range("glassFps",15,60):8));
             }
         }
         @Override public void setAlpha(int a){}
@@ -629,14 +643,18 @@ public final class NavModule extends XposedModule {
     }
     private boolean prepareOverlay(View v,State state,int w,int h,int margin) {
         View root=v.getRootView();
-        if(root==null||root==v||root.getWidth()<w||root.getHeight()<h||v.getDisplay()==null)return false;
+        if(root==null||root==v||root.getWidth()<h||root.getHeight()<h||v.getDisplay()==null)return false;
         Point size=new Point();v.getDisplay().getRealSize(size);
         int[] p=new int[2];root.getLocationOnScreen(p);
         // Only draw within an actual bottom navigation window. Side-only windows
         // must retain the native renderer; never paint over another system window.
         if(Math.abs(p[1]+root.getHeight()-size.y)>Math.max(h*3,margin*2))return false;
-        int x=size.x/2-p[0]-w/2;
-        int y=Math.min(root.getHeight()-h, size.y-p[1]-h-margin);
+        int center=size.x/2-p[0];
+        int available=2*Math.min(center,root.getWidth()-center);
+        w=Math.min(w,available);
+        if(w<h)return false;
+        int x=center-w/2;
+        int y=Math.max(0,Math.min(root.getHeight()-h, size.y-p[1]-h-margin));
         if(x<0||x+w>root.getWidth()||y<0)return false;
         if(state.overlay==null||state.overlay.root.get()!=root){
             removeOverlay(state);
@@ -652,6 +670,7 @@ public final class NavModule extends XposedModule {
         if(state.overlay==null)return;
         RootPill old=state.overlay;
         old.active=false;
+        old.glass.clear();
         old.unscheduleSelf(old.frame);
         View root=old.root.get();
         if(root!=null)root.getOverlay().remove(old);
@@ -662,7 +681,7 @@ public final class NavModule extends XposedModule {
     private void report(Throwable error) {
         if (!failureLogged) {
             failureLogged = true;
-            Log.w(TAG, "0.7 hook error; native behavior retained where possible", error);
+            Log.w(TAG, "0.9 hook error; native behavior retained where possible", error);
         }
     }
 }
