@@ -142,6 +142,8 @@ public final class MainActivity extends Activity {
     }
     private final class Preview extends View{
         final PillPainter painter=new PillPainter();final RectF r=new RectF();
+        final GlassPainter glass=new GlassPainter();
+        NavBackdrop.Frame sample;
         final android.graphics.Paint text=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         Preview(){super(MainActivity.this);setBackground(surface(CARD,22));}
         @Override protected void onDraw(Canvas c){
@@ -150,7 +152,17 @@ public final class MainActivity extends Activity {
             c.drawText("LIVE PREVIEW",getWidth()/2f,dp(22),text);
             float w=getWidth()*config.range("portrait",20,65)/100f,h=getWidth()*config.range("thickness",70,220)/10000f;
             r.set((getWidth()-w)/2f,getHeight()-dp(18)-h,(getWidth()+w)/2f,getHeight()-dp(18));
-            painter.draw(c,r,config,0,255);
+            if(config.glass()&&getWidth()>0&&getHeight()>0){
+                if(sample==null||sample.crop.width()!=getWidth()||sample.crop.height()!=getHeight()){
+                    android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(getWidth(),getHeight(),android.graphics.Bitmap.Config.ARGB_8888);
+                    Canvas bg=new Canvas(b);android.graphics.Paint p=new android.graphics.Paint();
+                    p.setShader(new android.graphics.LinearGradient(0,0,getWidth(),getHeight(),new int[]{0xff263879,0xffbd5989,0xffdd9a48,0xff2b8090},null,android.graphics.Shader.TileMode.CLAMP));
+                    bg.drawPaint(p);p.setShader(null);p.setColor(0xff8ac4de);bg.drawCircle(getWidth()*0.42f,getHeight()*0.87f,dp(14),p);
+                    sample=new NavBackdrop.Frame(b,new android.graphics.Rect(0,0,getWidth(),getHeight()),0);
+                }
+                c.drawBitmap(sample.bitmap,0,0,null);
+                if(!glass.draw(c,r,config,0,255,null,sample))painter.draw(c,r,config,0,255);
+            }else {glass.clear();painter.draw(c,r,config,0,255);}
             if(config.animated()&&isShown())postInvalidateOnAnimation();
         }
     }
