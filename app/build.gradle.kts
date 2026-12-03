@@ -6,8 +6,8 @@ android {
         applicationId = "com.s23hype.navbar"
         minSdk = 35
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.9.2-alpha"
+        versionCode = 13
+        versionName = "0.9.3-alpha"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildTypes { debug { isMinifyEnabled = false } }

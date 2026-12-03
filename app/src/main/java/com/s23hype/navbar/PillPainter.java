@@ -26,9 +26,9 @@ final class PillPainter {
     }
     int adaptive(PillConfig c,float dark) {
         switch(c.range("contrast",0,2)) {
-            case 1:return 0xfff2f2f2;
-            case 2:return 0xff252525;
-            default:return mix(0xffefefef,0xff303030,dark);
+            case 1:return 0xffffffff;
+            case 2:return 0xff111111;
+            default:return mix(0xffffffff,0xff111111,dark);
         }
     }
     void draw(Canvas canvas,RectF r,PillConfig c,float dark,int nativeAlpha) {

@@ -42,14 +42,15 @@ import io.github.libxposed.api.XposedModule;
 public final class NavModule extends XposedModule {
     private static final String TAG = "S23NavBar";
     // Soft contrast endpoints: retain Samsung dark-intensity interpolation.
-    private static final int LIGHT = 0xffe9e9e9, DARK = 0xff282828;
+    private static final int LIGHT = 0xffffffff, DARK = 0xff111111;
     private static final String PREFIX = "com.android.systemui.navigationbar.gestural.";
     private static final String HOME = PREFIX + "NavigationHandle";
     private static final String HINT = PREFIX + "NavigationHintHandle";
     private static final String DRAWABLE = PREFIX + "GestureHintDrawable";
     private final WeakHashMap<View, State> states = new WeakHashMap<>();
     private boolean installed;
-    private Field radius, bottom, paint, lightColor, darkColor, canvasDark;
+    private Field radius, paint, canvasDark;
+    private boolean canvasHookReady;
     private boolean failureLogged;
     private PillConfig config = new PillConfig(null);
     private final NavBackdrop backdrop = new NavBackdrop();
@@ -99,7 +100,7 @@ public final class NavModule extends XposedModule {
     @Override public void onPackageReady(PackageReadyParam param) {
         if (!"com.android.systemui".equals(param.getPackageName()) || !param.isFirstPackage() || installed) return;
         installed = true;
-        Log.i(TAG,"0.9.1 SystemUI module loaded pid="+android.os.Process.myPid());
+        Log.i(TAG,"0.9.3 SystemUI module loaded pid="+android.os.Process.myPid());
         ClassLoader cl = param.getClassLoader();
         systemLoader = cl;
         main = new Handler(Looper.getMainLooper());
@@ -107,24 +108,24 @@ public final class NavModule extends XposedModule {
         // Each renderer is independent. No Samsung static flags or application access here.
         try {
             Class<?> type = Class.forName(HOME, false, cl);
+            try {
             Method setter = type.getDeclaredMethod("setImageDrawable", Drawable.class);
             hook(setter).intercept(chain -> {
                 Object result = chain.proceed();
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.9.1 installed NavigationHandle.setImageDrawable");
+            Log.i(TAG, "0.9.3 installed NavigationHandle.setImageDrawable");
+            } catch (Throwable e) { Log.i(TAG, "Image setter unavailable; using independent canvas/layout discovery"); }
             try {
-                radius = field(type, "mRadius");
-                bottom = field(type, "mBottom");
-                paint = field(type, "mPaint");
-                lightColor = field(type, "mLightColor");
-                darkColor = field(type, "mDarkColor");
-                canvasDark = field(type, "mDarkIntensity");
+                radius = optionalField(type, "mRadius");
+                paint = optionalField(type, "mPaint");
+                canvasDark = optionalField(type, "mDarkIntensity");
+                if (paint == null) throw new NoSuchFieldException("mPaint");
                 hook(type.getDeclaredMethod("onDraw", Canvas.class)).intercept(chain -> {
                     try {
                         View v = (View) chain.getThisObject();
-                        if (v != null && radius.getFloat(v) > 0 && !(v.getBackground() instanceof LayerDrawable)) {
+                        if (v != null && (radius == null || radius.getFloat(v) > 0) && !(v.getBackground() instanceof LayerDrawable)) {
                             State st = states.get(v);
                             if (st == null) register(v);
                             else if (st.overlay != null && st.overlay.canRender()) { return null; }
@@ -132,22 +133,27 @@ public final class NavModule extends XposedModule {
                                     && v.getWidth() >= v.getHeight()) {
                                 Canvas c = (Canvas) chain.getArg(0);
                                 android.graphics.Paint nativePaint = (android.graphics.Paint) paint.get(v);
-                                float dark = canvasDark.getFloat(v);
+                                float dark = nativeDark(v);
                                 int alpha = nativePaint == null ? 255 : nativePaint.getAlpha();
                                 float w = Math.min(v.getWidth(),st.w);
                                 float h = Math.min(v.getHeight(),st.h);
                                 float y = v.getHeight()-Math.min(st.margin,Math.max(0,v.getHeight()-h));
                                 st.canvasRect.set((v.getWidth()-w)/2f,y-h,(v.getWidth()+w)/2f,y);
                                 drawMaterial(c,st.canvasRect,st.canvasPainter,st.canvasGlass,v,dark,Math.round(alpha*visibility));
-                                if((config.animated() || config.glass()) && visibility>0 && config.get("opacity")>0 && v.isShown())v.postInvalidateDelayed(config.glass()?1000/config.range("glassFps",15,60):8);
+                                if((config.animated() || config.glass()) && visibility>0 && config.get("opacity")>0 && v.isShown()) {
+                                    if(config.glass()) v.postInvalidateDelayed(1000/config.range("glassFps",15,60));
+                                    else v.postInvalidateOnAnimation();
+                                }
                                 return null;
                             }
                         }
                     } catch (Throwable e) { report(e); }
                     return chain.proceed();
                 });
-            } catch (Throwable e) { report(e); }
-        } catch (Throwable e) { report(e); }
+                canvasHookReady = true;
+                Log.i(TAG, "0.9.3 independent canvas renderer installed");
+            } catch (Throwable e) { Log.w(TAG,"Canvas renderer unavailable",e); }
+        } catch (Throwable e) { Log.w(TAG,"NavigationHandle unavailable",e); }
         try {
             Class<?> type = Class.forName(HINT, false, cl);
             Method rotation = type.getDeclaredMethod("setCurrentRotation", int.class, boolean.class);
@@ -156,24 +162,59 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.9.1 installed NavigationHintHandle.setCurrentRotation");
+            Log.i(TAG, "0.9.3 installed NavigationHintHandle.setCurrentRotation");
         } catch (Throwable e) { report(e); }
         // The Samsung nav view may re-inflate the active handle on rotation.
         // Discover only its visible/current children after native layout completes.
-        try {
-            Class<?> bar=Class.forName("com.android.systemui.navigationbar.views.SamsungNavigationBarView",false,cl);
-            hook(bar.getDeclaredMethod("onLayout",boolean.class,int.class,int.class,int.class,int.class)).intercept(chain -> {
-                Object result=chain.proceed();
-                try { scanHandles((View)chain.getThisObject()); }
-                catch(Throwable e){report(e);}
-                return result;
-            });
-            hook(bar.getDeclaredMethod("reorient")).intercept(chain -> {
-                Object result=chain.proceed();
-                try { View barView=(View)chain.getThisObject(); scanHandles(barView); barView.post(()->{try{scanHandles(barView);}catch(Throwable e){report(e);}}); }catch(Throwable e){report(e);}
-                return result;
-            });
-        }catch(Throwable e){Log.w(TAG,"Rotation discovery hooks unavailable",e);}
+        for(String name : new String[]{
+            "com.android.systemui.navigationbar.views.SamsungNavigationBarView",
+            "com.android.systemui.navigationbar.SamsungNavigationBarView",
+            "com.android.systemui.navigationbar.views.NavigationBarView",
+            "com.android.systemui.navigationbar.NavigationBarView"}) {
+            try {
+                Class<?> bar=Class.forName(name,false,cl);
+                try {
+                    hook(bar.getDeclaredMethod("onLayout",boolean.class,int.class,int.class,int.class,int.class)).intercept(chain -> {
+                        Object result=chain.proceed();
+                        try { scanHandles((View)chain.getThisObject()); } catch(Throwable e){report(e);}
+                        return result;
+                    });
+                    Log.i(TAG,"Layout discovery: "+name);
+                } catch(NoSuchMethodException ignored){}
+                try {
+                    hook(bar.getDeclaredMethod("reorient")).intercept(chain -> {
+                        Object result=chain.proceed();
+                        try {
+                            View v=(View)chain.getThisObject();
+                            scanHandles(v);
+                            v.post(()->{try{scanHandles(v);}catch(Throwable e){report(e);}});
+                        } catch(Throwable e){report(e);}
+                        return result;
+                    });
+                } catch(NoSuchMethodException ignored){}
+                try {
+                    hook(bar.getDeclaredMethod("onFinishInflate")).intercept(chain -> {
+                        Object result=chain.proceed();
+                        try { View v=(View)chain.getThisObject(); v.post(()->{try{scanHandles(v);}catch(Throwable e){report(e);}}); }catch(Throwable e){report(e);}
+                        return result;
+                    });
+                } catch(NoSuchMethodException ignored){}
+            } catch(ClassNotFoundException ignored){} catch(Throwable e){Log.w(TAG,"Discovery hook unavailable: "+name,e);}
+        }
+    }
+    private static Field optionalField(Class<?> owner,String name) {
+        for(Class<?> c=owner;c!=null;c=c.getSuperclass()) {
+            try{return field(c,name);}catch(ReflectiveOperationException ignored){}
+        }
+        return null;
+    }
+    private float nativeDark(View v) throws ReflectiveOperationException {
+        if(canvasDark!=null) return Math.max(0f,Math.min(1f,canvasDark.getFloat(v)));
+        android.graphics.Paint p=paint==null?null:(android.graphics.Paint)paint.get(v);
+        if(p==null)return 0f;
+        int c=p.getColor();
+        float luminance=(0.2126f*Color.red(c)+0.7152f*Color.green(c)+0.0722f*Color.blue(c))/255f;
+        return Math.max(0f,Math.min(1f,1f-luminance));
     }
     private void scanHandles(View v){
         if(v==null||v.getVisibility()!=View.VISIBLE)return;
@@ -258,8 +299,8 @@ public final class NavModule extends XposedModule {
         int thickness = Math.max(2, Math.round(screen * config.range("thickness",70,220) / 10000f));
         int margin = Math.max(0, Math.round(screen * (landscape ? Math.max(2,config.range("bottom",2,14)-3) : config.range("bottom",2,14)) / 393f));
         Drawable bg = v.getBackground();
-        boolean layered = bg instanceof LayerDrawable && DRAWABLE.equals(bg.getClass().getName());
-        boolean canvas = HOME.equals(v.getClass().getName()) && radius != null && radius.getFloat(v) > 0;
+        boolean layered = bg instanceof LayerDrawable && DRAWABLE.equals(bg.getClass().getName()) && ((LayerDrawable)bg).getNumberOfLayers()==2;
+        boolean canvas = canvasHookReady && HOME.equals(v.getClass().getName()) && !(bg instanceof LayerDrawable) && (radius==null || radius.getFloat(v)>0);
         if (!layered && !canvas) { removeOverlay(s); return; }
         boolean rootReady = landscape && ((layered && contrastHookReady) || (!layered && canvas)) && prepareOverlay(v,s,target,thickness,margin);
         if(rootReady) s.overlay.canvasState=layered?null:s;
@@ -306,32 +347,14 @@ public final class NavModule extends XposedModule {
             if (effect instanceof LayerDrawable && DRAWABLE.equals(effect.getClass().getName())) {
                 style((LayerDrawable) effect, w, h, m, offset, s.overlay, false, ((ViewGroup)v).getChildAt(0));
             }
-        } else {
-            radius.setFloat(v, h / 2f);
-            bottom.setFloat(v, m);
-            lightColor.setInt(v, LIGHT);
-            darkColor.setInt(v, DARK);
-            // Refresh cached canvas color immediately, even if dark intensity hasn't changed.
-            android.graphics.Paint p = (android.graphics.Paint) paint.get(v);
-            if (p != null) {
-                // Derive the current contrast from the already-rendered native paint.
-                // Do not require an undocumented mDarkIntensity field on every firmware.
-                int oldColor = p.getColor();
-                int alpha = p.getAlpha();
-                float luminance = (0.2126f * Color.red(oldColor)
-                        + 0.7152f * Color.green(oldColor)
-                        + 0.0722f * Color.blue(oldColor)) / 255f;
-                p.setColor((Integer) new ArgbEvaluator()
-                        .evaluate(1f - luminance, LIGHT, DARK));
-                p.setAlpha(alpha);
-            }
         }
+        // The canvas renderer owns appearance only; never mutate native paint or radius.
         boolean orientationChanged = s.landscape != landscape;
         s.background = bg; s.effect = effect; s.w = w; s.h = h; s.margin = m; s.offset = offset; s.landscape = landscape;
         v.invalidate();
         if (!s.logged || orientationChanged) {
             s.logged = true;
-            Log.i(TAG, "0.9.1 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
+            Log.i(TAG, "0.9.3 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
                     + " bottom=" + m + " targetWidth=" + target + " landscape=" + landscape + " centerOffset=" + offset);
         }
     }
@@ -492,7 +515,7 @@ public final class NavModule extends XposedModule {
                 }
             }, filter, Context.RECEIVER_NOT_EXPORTED);
             main.post(refreshTask);
-            Log.i(TAG, "0.9.1 task visibility listener registered");
+            Log.i(TAG, "0.9.3 task visibility listener registered");
         } catch (Throwable error) { Log.w(TAG, "Home fade unavailable; keep native visibility", error); }
     }
 
@@ -513,7 +536,7 @@ public final class NavModule extends XposedModule {
             onHome = next;
             main.removeCallbacks(endGesture);
             fadeTo(onHome && config.hideHome() ? 0f : 1f, onHome ? 220 : 160);
-            Log.i(TAG, "0.9.1 home indicator visibility: " + (onHome ? "hidden" : "shown"));
+            Log.i(TAG, "0.9.3 home indicator visibility: " + (onHome ? "hidden" : "shown"));
         } catch (Throwable error) {
             onHome = false;
             fadeTo(1f, 160);
@@ -578,7 +601,7 @@ public final class NavModule extends XposedModule {
                 if(configRetries++<8)configWorker.postDelayed(readConfig,1500);
                 return;
             }
-            if(!source.equals(settingsSource)){settingsSource=source;Log.i(TAG,"0.9.1 settings connected: "+source);}
+            if(!source.equals(settingsSource)){settingsSource=source;Log.i(TAG,"0.9.3 settings connected: "+source);}
             configRetries=0;
             PillConfig next=new PillConfig(data);
             main.post(() -> {
@@ -589,7 +612,7 @@ public final class NavModule extends XposedModule {
                         ||config.get("bottom")!=next.get("bottom");
                     if(config.glass()&&(!next.glass()||geometryChanged||next.get("opacity")==0))backdrop.clear();
                     config=next;
-                    Log.i(TAG,"0.9.1 settings applied material="+config.style()+" opacity="+config.get("opacity"));
+                    Log.i(TAG,"0.9.3 settings applied material="+config.style()+" opacity="+config.get("opacity"));
                     if (!config.hideHome()) fadeTo(1f,160);
                     else if (onHome) fadeTo(0f,220);
                     for (View v:new ArrayList<>(states.keySet())) {
@@ -667,7 +690,7 @@ public final class NavModule extends XposedModule {
             int nativeAlpha=255;
             if(canvasState!=null) {
                 try {
-                    dark=canvasDark.getFloat(v);
+                    dark=nativeDark(v);
                     android.graphics.Paint p=(android.graphics.Paint)paint.get(v);
                     nativeAlpha=Math.round((p==null?255:p.getAlpha())*visibility);
                 }catch(Throwable error){report(error);}
@@ -723,7 +746,7 @@ public final class NavModule extends XposedModule {
     private void report(Throwable error) {
         if (!failureLogged) {
             failureLogged = true;
-            Log.w(TAG, "0.9.1 hook error; native behavior retained where possible", error);
+            Log.w(TAG, "0.9.3 hook error; native behavior retained where possible", error);
         }
     }
 }
