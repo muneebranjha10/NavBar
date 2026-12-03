@@ -9,6 +9,7 @@ final class PillConfig {
     static final String[] STYLES={"iOS Adaptive","Fade","Live Blur","Liquid Glass"};
     static final String[] KEYS={"material","contrast","opacity","fade","color1","color2","portrait","landscape","thickness","bottom","hideHome","blur","refraction","rim","glassFps"};
     static final int[] DEFAULTS={0,0,100,1500,0xffa000ff,0xff0055ff,35,52,127,8,1,12,65,35,30};
+    static final String REMOTE_GROUP="navbar_appearance_v1", REMOTE_READY="_ready";
     final Bundle values;
     PillConfig(Bundle input) {
         values=new Bundle();
@@ -29,10 +30,12 @@ final class PillConfig {
     }
     static void save(Context context,String key,int value) {
         context.getSharedPreferences("appearance",Context.MODE_PRIVATE).edit().putInt(key,value).apply();
+        if(context.getApplicationContext() instanceof NavApp)((NavApp)context.getApplicationContext()).queueSync();
         context.getContentResolver().notifyChange(URI,null);
     }
     static void reset(Context context) {
         context.getSharedPreferences("appearance",Context.MODE_PRIVATE).edit().clear().putInt("material",0).apply();
+        if(context.getApplicationContext() instanceof NavApp)((NavApp)context.getApplicationContext()).queueSync();
         context.getContentResolver().notifyChange(URI,null);
     }
 }
