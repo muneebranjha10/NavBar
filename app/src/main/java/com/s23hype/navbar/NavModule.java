@@ -51,6 +51,7 @@ public final class NavModule extends XposedModule {
     private Field radius, bottom, paint, lightColor, darkColor, canvasDark;
     private boolean failureLogged;
     private PillConfig config = new PillConfig(null);
+    private final NavBackdrop backdrop = new NavBackdrop();
     private boolean configStarted;
     private Handler configWorker;
     private Context configContext;
@@ -86,6 +87,7 @@ public final class NavModule extends XposedModule {
         boolean logged, pending;
         RootPill overlay;
         final PillPainter canvasPainter = new PillPainter();
+        final GlassPainter canvasGlass = new GlassPainter();
         final RectF canvasRect = new RectF();
     }
 
@@ -129,8 +131,8 @@ public final class NavModule extends XposedModule {
                                 float h = Math.min(v.getHeight(),st.h);
                                 float y = v.getHeight()-Math.min(st.margin,Math.max(0,v.getHeight()-h));
                                 st.canvasRect.set((v.getWidth()-w)/2f,y-h,(v.getWidth()+w)/2f,y);
-                                st.canvasPainter.draw(c,st.canvasRect,config,dark,Math.round(alpha*visibility));
-                                if(config.animated() && visibility>0 && v.isShown())v.postInvalidateOnAnimation();
+                                drawMaterial(c,st.canvasRect,st.canvasPainter,st.canvasGlass,v,dark,Math.round(alpha*visibility));
+                                if((config.animated() || config.glass()) && visibility>0 && v.isShown())v.postInvalidateDelayed(config.glass()?1000/config.range("glassFps",15,60):8);
                                 return null;
                             }
                         }
@@ -291,10 +293,10 @@ public final class NavModule extends XposedModule {
         }
         if (contrastHookReady || canvas) ensureTaskListener(v);
         if (layered) {
-            style((LayerDrawable) bg, w, h, m, offset, s.overlay, true);
+            style((LayerDrawable) bg, w, h, m, offset, s.overlay, true, v);
             // Keep Samsung's animated visual-indicator child, including native scale/alpha.
             if (effect instanceof LayerDrawable && DRAWABLE.equals(effect.getClass().getName())) {
-                style((LayerDrawable) effect, w, h, m, offset, s.overlay, false);
+                style((LayerDrawable) effect, w, h, m, offset, s.overlay, false, ((ViewGroup)v).getChildAt(0));
             }
         } else {
             radius.setFloat(v, h / 2f);
@@ -326,7 +328,7 @@ public final class NavModule extends XposedModule {
         }
     }
 
-    private void style(LayerDrawable layers, int w, int h, int m, int offset, RootPill overlay, boolean mainLayer) {
+    private void style(LayerDrawable layers, int w, int h, int m, int offset, RootPill overlay, boolean mainLayer, View owner) {
         if (layers.getNumberOfLayers() != 2) return;
         Drawable oldPrimary = layers.getDrawable(0);
         Drawable oldSecondary = layers.getDrawable(1);
@@ -339,7 +341,7 @@ public final class NavModule extends XposedModule {
         for (int i=0; i<2; i++) {
             Drawable original = layers.getDrawable(i);
             if (original == null) return;
-            GradientDrawable pill = i == 0 && contrastHookReady ? new ChromaDrawable() : new GradientDrawable();
+            GradientDrawable pill = i == 0 && contrastHookReady ? new ChromaDrawable(owner) : new GradientDrawable();
             children[i] = pill;
             pill.setColor(i == 0 ? LIGHT : (contrastHookReady ? Color.TRANSPARENT : DARK));
             pill.setCornerRadius(h / 2f);
@@ -541,6 +543,7 @@ public final class NavModule extends XposedModule {
                         ||config.get("landscape")!=next.get("landscape")
                         ||config.get("thickness")!=next.get("thickness")
                         ||config.get("bottom")!=next.get("bottom");
+                    if(config.glass()&&!next.glass())backdrop.clear();
                     config=next;
                     if (!config.hideHome()) fadeTo(1f,160);
                     else if (onHome) fadeTo(0f,220);
@@ -557,7 +560,18 @@ public final class NavModule extends XposedModule {
         } catch (Throwable e) { Log.w(TAG,"Appearance read failed",e); }
     }
 
+    private void drawMaterial(Canvas c,RectF r,PillPainter normal,GlassPainter glass,View owner,float dark,int alpha){
+        if(config.glass() && alpha>0){
+            NavBackdrop.Frame frame=backdrop.request(owner,r,config);
+            if(glass.draw(c,r,config,dark,alpha,owner,frame))return;
+        }else glass.clear();
+        normal.draw(c,r,config,dark,alpha);
+    }
+
     private final class ChromaDrawable extends GradientDrawable {
+        final GlassPainter glass=new GlassPainter();
+        final WeakReference<View> owner;
+        ChromaDrawable(View v){owner=new WeakReference<>(v);}
         final PillPainter painter=new PillPainter();
         final RectF rect=new RectF();
         final Runnable frame=this::invalidateSelf;
@@ -567,10 +581,10 @@ public final class NavModule extends XposedModule {
             if (overlay!=null && overlay.canRender()) return;
             if (visual==null) { super.draw(canvas);return; }
             rect.set(getBounds());
-            painter.draw(canvas,rect,config,visual.dark,getAlpha());
-            if(config.animated()&&getAlpha()>0&&isVisible()){
+            drawMaterial(canvas,rect,painter,glass,owner.get(),visual.dark,getAlpha());
+            if((config.animated()||config.glass())&&getAlpha()>0&&isVisible()){
                 unscheduleSelf(frame);
-                scheduleSelf(frame,SystemClock.uptimeMillis()+8);
+                scheduleSelf(frame,SystemClock.uptimeMillis()+(config.glass()?1000/config.range("glassFps",15,60):8));
             }
         }
     }
@@ -578,6 +592,7 @@ public final class NavModule extends XposedModule {
     // Draw at the physical display center from the existing full-width navigation
     // window. This is a ViewOverlay, NOT a new window and not a touch overlay.
     private final class RootPill extends Drawable {
+        final GlassPainter glass=new GlassPainter();
         final WeakReference<View> source,root;
         final PillPainter painter=new PillPainter();
         final RectF rect=new RectF();
@@ -602,8 +617,8 @@ public final class NavModule extends XposedModule {
             }
             int alpha=Math.round(visual.primary.getAlpha()*Math.max(0f,Math.min(1f,a)));
             rect.set(getBounds());
-            painter.draw(c,rect,config,visual.dark,alpha);
-            if(config.animated()&&alpha>0){
+            drawMaterial(c,rect,painter,glass,root.get(),visual.dark,alpha);
+            if((config.animated()||config.glass())&&alpha>0){
                 unscheduleSelf(frame);scheduleSelf(frame,SystemClock.uptimeMillis()+8);
             }
         }
