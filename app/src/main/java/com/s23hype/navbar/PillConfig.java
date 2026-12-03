@@ -8,7 +8,7 @@ final class PillConfig {
     static final Uri URI=Uri.parse("content://com.s23hype.navbar.config/appearance");
     static final String[] STYLES={"iOS Adaptive","Wave","Spectrum","Fade","Breathing","Static"};
     static final String[] KEYS={"enabled","style","contrast","opacity","direction","wave","spectrum","fade","breathing","color1","color2","portrait","landscape","thickness","bottom","hideHome"};
-    static final int[] DEFAULTS={0,1,0,100,0,50,100,150,250,0xffa000ff,0xff0055ff,35,52,127,8,1};
+    static final int[] DEFAULTS={0,1,0,100,0,50,10,1500,250,0xffa000ff,0xff0055ff,35,52,127,8,1};
     final Bundle values;
     PillConfig(Bundle input) {
         values=new Bundle();
