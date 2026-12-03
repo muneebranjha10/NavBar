@@ -18,7 +18,7 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           (yes || true) | sdkmanager --licenses >/dev/null
-          sdkmanager 'platforms;android-36'
+          sdkmanager 'platforms;android-37'
       - run: gradle --no-daemon :app:assembleDebug
       - name: Verify and stage
         run: |
@@ -28,9 +28,9 @@ jobs:
           unzip -p "$APK" META-INF/xposed/java_init.list | grep -Fx 'com.s23hype.navbar.NavModule'
           unzip -p "$APK" META-INF/xposed/scope.list | grep -Fx 'com.android.systemui'
           mkdir -p dist
-          cp "$APK" dist/NavBar-0.9.1-alpha.apk
+          cp "$APK" dist/NavBar-0.9.2-alpha.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: NavBar-0.9.1-alpha
-          path: dist/NavBar-0.9.1-alpha.apk
+          name: NavBar-0.9.2-alpha
+          path: dist/NavBar-0.9.2-alpha.apk
           if-no-files-found: error
