@@ -18,7 +18,11 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           (yes || true) | sdkmanager --licenses >/dev/null
-          sdkmanager 'platforms;android-37'
+          sdkmanager 'platforms;android-37.0'
+          if [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
+          test -f "$ANDROID_HOME/platforms/android-37/android.jar"
       - run: gradle --no-daemon :app:assembleDebug
       - name: Verify and stage
         run: |
