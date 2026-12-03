@@ -1,7 +1,10 @@
 package com.s23hype.navbar;
 
+import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -9,7 +12,6 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.WeakHashMap;
@@ -17,177 +19,209 @@ import io.github.libxposed.api.XposedModule;
 
 public final class NavModule extends XposedModule {
     private static final String TAG = "S23NavBar";
-    private static final String HANDLE = "com.android.systemui.navigationbar.gestural.NavigationHandle";
-    private static final String HINT = "com.android.systemui.navigationbar.gestural.GestureHintDrawable";
-    private final WeakHashMap<View, Boolean> observed = new WeakHashMap<>();
+    private static final String PREFIX = "com.android.systemui.navigationbar.gestural.";
+    private static final String HOME = PREFIX + "NavigationHandle";
+    private static final String HINT = PREFIX + "NavigationHintHandle";
+    private static final String DRAWABLE = PREFIX + "GestureHintDrawable";
+    private final WeakHashMap<View, State> states = new WeakHashMap<>();
     private boolean installed;
-    private boolean loggedFailure;
-    private Field radius, bottom, lightColor, darkColor;
-    private Field hintDrawable;
-    private boolean loggedApplied;
+    private Field radius, bottom, paint, lightColor, darkColor;
+    private boolean failureLogged;
+
+    private static final class State {
+        Drawable background;
+        Drawable effect;
+        int w, h, margin, originalWidth = Integer.MIN_VALUE;
+        boolean logged, pending;
+    }
 
     @Override public void onPackageReady(PackageReadyParam param) {
         if (!"com.android.systemui".equals(param.getPackageName()) || !param.isFirstPackage() || installed) return;
+        installed = true;
+        ClassLoader cl = param.getClassLoader();
+        // Each renderer is independent. No Samsung static flags or application access here.
         try {
-            ClassLoader cl = param.getClassLoader();
-            Class<?> handle = Class.forName(HANDLE, false, cl);
-            if (!FrameLayout.class.isAssignableFrom(handle)) return;
-            // SystemUI's Application is not created yet. Never read Samsung static flags here.
-            hintDrawable = field(handle, "mHintDrawable");
-            radius = field(handle, "mRadius");
-            bottom = field(handle, "mBottom");
-            lightColor = field(handle, "mLightColor");
-            darkColor = field(handle, "mDarkColor");
-            Method image = handle.getDeclaredMethod("setImageDrawable", Drawable.class);
-            hook(image).intercept(chain -> {
+            Class<?> type = Class.forName(HOME, false, cl);
+            Method setter = type.getDeclaredMethod("setImageDrawable", Drawable.class);
+            hook(setter).intercept(chain -> {
                 Object result = chain.proceed();
-                try {
-                    Object target = chain.getThisObject();
-                    if (target != null && target.getClass() == handle) {
-                        View v = (View) target;
-                        watch(v);
-                        apply(v);
-                    }
-                } catch (Throwable error) { report(error); }
+                try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            {
-                Method draw = handle.getDeclaredMethod("onDraw", android.graphics.Canvas.class);
-                hook(draw).intercept(chain -> {
+            Log.i(TAG, "0.3 installed NavigationHandle.setImageDrawable");
+            try {
+                radius = field(type, "mRadius");
+                bottom = field(type, "mBottom");
+                paint = field(type, "mPaint");
+                lightColor = field(type, "mLightColor");
+                darkColor = field(type, "mDarkColor");
+                hook(type.getDeclaredMethod("onDraw", Canvas.class)).intercept(chain -> {
                     try {
-                        Object target = chain.getThisObject();
-                        if (target != null && target.getClass() == handle) {
-                            View v = (View) target;
-                            if (!observed.containsKey(v)) {
-                                watch(v);
-                                // Apply once; subsequent geometry changes are handled by layout callbacks.
-                                apply(v);
-                            }
-                        }
-                    } catch (Throwable error) { report(error); }
+                        View v = (View) chain.getThisObject();
+                        if (v != null && radius.getFloat(v) > 0 && !states.containsKey(v)) register(v);
+                    } catch (Throwable e) { report(e); }
                     return chain.proceed();
                 });
-            }
-            installed = true;
-            Log.i(TAG, "Phase 1 hook installed; native gesture handling retained");
-        } catch (Throwable error) { report(error); }
+            } catch (Throwable e) { report(e); }
+        } catch (Throwable e) { report(e); }
+        try {
+            Class<?> type = Class.forName(HINT, false, cl);
+            Method rotation = type.getDeclaredMethod("setCurrentRotation", int.class, boolean.class);
+            hook(rotation).intercept(chain -> {
+                Object result = chain.proceed();
+                try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
+                return result;
+            });
+            Log.i(TAG, "0.3 installed NavigationHintHandle.setCurrentRotation");
+        } catch (Throwable e) { report(e); }
     }
 
-    private static Field field(Class<?> type, String name) throws ReflectiveOperationException {
-        Field f = type.getDeclaredField(name);
+    private static Field field(Class<?> owner, String name) throws ReflectiveOperationException {
+        Field f = owner.getDeclaredField(name);
         f.setAccessible(true);
         return f;
     }
 
-    private void watch(View v) {
-        if (observed.put(v, Boolean.TRUE) != null) return;
-        v.addOnLayoutChangeListener((view, l,t,r,b,ol,ot,or,ob) -> {
-            if (r-l == or-ol && b-t == ob-ot) return;
-            try { apply(view); } catch (Throwable error) { report(error); }
-        });
-        v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override public void onViewAttachedToWindow(View view) {
-                try { apply(view); } catch (Throwable error) { report(error); }
-            }
-            @Override public void onViewDetachedFromWindow(View view) {}
-        });
+    private static boolean center(View v) {
+        if (v == null) return false;
+        String cls = v.getClass().getName();
+        if (HOME.equals(cls)) return true;
+        if (!HINT.equals(cls)) return false;
+        try {
+            return "hint_center".equals(v.getResources().getResourceEntryName(v.getId()));
+        } catch (Exception e) { return false; }
     }
 
-    // iPhone reference: 142.1 x 5 pt, bottom 8 pt, reference screen width 393 pt.
-    // Scale to the short physical screen dimension; do not change input insets.
-    @SuppressWarnings("deprecation")
-    private static int shortSide(View v) {
-        Point size = new Point();
-        if (v.getDisplay() != null) v.getDisplay().getRealSize(size);
-        if (size.x <= 0 || size.y <= 0) {
-            android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
-            size.set(dm.widthPixels, dm.heightPixels);
+    private void register(View v) {
+        if (!center(v)) return;
+        State state = states.get(v);
+        if (state == null) {
+            state = new State();
+            states.put(v, state);
+            final State saved = state;
+            v.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob) -> {
+                if (r-l != or-ol || b-t != ob-ot) schedule(view, saved);
+            });
+            v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                public void onViewAttachedToWindow(View view) { schedule(view, saved); }
+                public void onViewDetachedFromWindow(View view) {}
+            });
         }
-        return Math.max(1, Math.min(size.x, size.y));
-    }
-    private static int pillWidth(int size) { return Math.max(1, Math.round(size * 142.1f / 393f)); }
-    private static int pillHeight(int size) { return Math.max(2, Math.round(size * 5f / 393f)); }
-    private static int pillBottom(int size) { return Math.max(0, Math.round(size * 8f / 393f)); }
-
-    private static void widenIfRoom(View v, int target) {
-        if (v.getWidth() <= 0 || v.getWidth() >= target) return;
-        if (!(v.getParent() instanceof ViewGroup)) return;
-        ViewGroup parent = (ViewGroup) v.getParent();
-        ViewGroup.LayoutParams lp = v.getLayoutParams();
-        if (lp == null || lp.width <= 0 || lp.width >= target || parent.getWidth() < target) return;
-        // Existing view only: no change to input monitor, navigation mode, or window insets.
-        lp.width = target;
-        v.setLayoutParams(lp);
+        // Native setter can replace the drawable or reset its layer insets.
+        state.background = null;
+        state.effect = null;
+        schedule(v, state);
     }
 
-    private void apply(View v) throws ReflectiveOperationException {
-        if (v.getWidth() <= 0 || v.getHeight() <= 0 || !v.isAttachedToWindow()) return;
-        Object nativeHint = hintDrawable.get(v);
-        if (nativeHint == null) {
-            if (radius.getFloat(v) <= 0f) return;
-            canvasGeometry(v);
-            widenIfRoom(v, pillWidth(shortSide(v)));
-            v.invalidate();
-            applied("canvas", v, pillWidth(shortSide(v)), pillHeight(shortSide(v)));
+    private void schedule(View v, State s) {
+        if (s.pending) return;
+        s.pending = true;
+        v.post(() -> {
+            s.pending = false;
+            try { apply(v, s); } catch (Throwable e) { report(e); }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int displayWidth(View v) {
+        Point p = new Point();
+        if (v.getDisplay() != null) v.getDisplay().getRealSize(p);
+        if (p.x <= 0 || p.y <= 0) {
+            p.x = v.getResources().getDisplayMetrics().widthPixels;
+            p.y = v.getResources().getDisplayMetrics().heightPixels;
+        }
+        return Math.max(1, Math.min(p.x, p.y));
+    }
+
+    private void apply(View v, State s) throws ReflectiveOperationException {
+        if (!v.isAttachedToWindow() || v.getWidth() <= 0 || v.getHeight() <= 0) return;
+        // Portrait only for this test. Preserve side-mounted and rotated hints.
+        if (v.getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT) {
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp != null && s.originalWidth != Integer.MIN_VALUE && lp.width != s.originalWidth) {
+                lp.width = s.originalWidth;
+                v.setLayoutParams(lp);
+            }
             return;
         }
+        int screen = displayWidth(v);
+        int target = Math.round(screen * 142.1f / 393f);
+        int thickness = Math.max(2, Math.round(screen * 5f / 393f));
+        int margin = Math.max(0, Math.round(screen * 8f / 393f));
         Drawable bg = v.getBackground();
-        if (bg != nativeHint) return;
-        if (!(bg instanceof LayerDrawable) || !HINT.equals(bg.getClass().getName())) return;
-        LayerDrawable layers = (LayerDrawable) bg;
+        boolean layered = bg instanceof LayerDrawable && DRAWABLE.equals(bg.getClass().getName());
+        boolean canvas = HOME.equals(v.getClass().getName()) && radius != null && radius.getFloat(v) > 0;
+        if (!layered && !canvas) return;
+
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp != null && lp.width > 0 && v.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) v.getParent();
+            if (lp.width < target && parent.getWidth() >= target) {
+                if (s.originalWidth == Integer.MIN_VALUE) s.originalWidth = lp.width;
+                lp.width = target;
+                v.setLayoutParams(lp);
+            }
+        }
+
+        int w = Math.min(v.getWidth(), target);
+        int h = Math.min(v.getHeight(), thickness);
+        int m = Math.min(margin, Math.max(0, v.getHeight()-h));
+        Drawable effect = HINT.equals(v.getClass().getName()) && ((ViewGroup)v).getChildCount() > 0
+                ? ((ViewGroup)v).getChildAt(0).getBackground() : null;
+        if (s.background == bg && s.effect == effect && s.w == w && s.h == h && s.margin == m) return;
+        if (layered) {
+            style((LayerDrawable) bg, w, h, m);
+            // Keep Samsung's animated visual-indicator child, including native scale/alpha.
+            if (effect instanceof LayerDrawable && DRAWABLE.equals(effect.getClass().getName())) {
+                style((LayerDrawable) effect, w, h, m);
+            }
+        } else {
+            radius.setFloat(v, h / 2f);
+            bottom.setFloat(v, m);
+            lightColor.setInt(v, Color.WHITE);
+            darkColor.setInt(v, Color.BLACK);
+        }
+        s.background = bg; s.effect = effect; s.w = w; s.h = h; s.margin = m;
+        v.invalidate();
+        if (!s.logged) {
+            s.logged = true;
+            Log.i(TAG, "0.3 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
+                    + " bottom=" + m + " targetWidth=" + target);
+        }
+    }
+
+    private static void style(LayerDrawable layers, int w, int h, int m) {
         if (layers.getNumberOfLayers() != 2) return;
-        // The original GestureHintDrawable continues controlling both layer alphas.
         layers.setPaddingMode(LayerDrawable.PADDING_MODE_STACK);
-        if (v.getWidth() <= 0 || v.getHeight() <= 0) return;
-        int size = shortSide(v);
-        int desired = pillWidth(size);
-        widenIfRoom(v, desired);
-        int width = Math.min(desired, v.getWidth());
-        int height = Math.min(pillHeight(size), v.getHeight());
-        int margin = Math.min(pillBottom(size), Math.max(0, v.getHeight()-height));
         for (int i=0; i<2; i++) {
             Drawable original = layers.getDrawable(i);
+            if (original == null) return;
             int alpha = original.getAlpha();
-            GradientDrawable shape;
-            if (original instanceof GradientDrawable) {
-                shape = (GradientDrawable) original.mutate();
-            } else {
-                shape = new GradientDrawable();
-                layers.setDrawable(i, shape);
-            }
-            shape.setColor(i == 0 ? Color.WHITE : Color.BLACK);
-            shape.setAlpha(alpha);
-            shape.setCornerRadius(height / 2f);
-            shape.setSize(width, height);
+            GradientDrawable pill = new GradientDrawable();
+            pill.setColor(i == 0 ? Color.WHITE : Color.BLACK);
+            pill.setCornerRadius(h / 2f);
+            pill.setSize(w, h);
+            pill.setAlpha(alpha);
+            layers.setDrawable(i, pill);
             layers.setLayerGravity(i, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            layers.setLayerInset(i, 0, 0, 0, margin);
-            layers.setLayerWidth(i, width);
-            layers.setLayerHeight(i, height);
+            layers.setLayerInset(i, 0, 0, 0, m);
+            layers.setLayerWidth(i, w);
+            layers.setLayerHeight(i, h);
+        }
+        // Force LayerDrawable to recalculate the child bounds even when the
+        // outer view hasn't been resized.
+        Rect bounds = new Rect(layers.getBounds());
+        if (!bounds.isEmpty()) {
+            layers.setBounds(0, 0, 0, 0);
+            layers.setBounds(bounds);
         }
         layers.invalidateSelf();
-        v.invalidate();
-        applied("Samsung drawable", v, width, height);
-    }
-
-    private void canvasGeometry(View v) throws ReflectiveOperationException {
-        int size = shortSide(v);
-        int height = Math.min(pillHeight(size), Math.max(2, v.getHeight()));
-        radius.setFloat(v, height / 2f);
-        bottom.setFloat(v, Math.min(pillBottom(size), Math.max(0, v.getHeight()-height)));
-        lightColor.setInt(v, Color.WHITE);
-        darkColor.setInt(v, Color.BLACK);
-    }
-
-    private void applied(String mode, View v, int width, int height) {
-        if (loggedApplied) return;
-        loggedApplied = true;
-        Log.i(TAG, "Phase 1 styled " + mode + ": " + width + "x" + height
-                + ", view=" + v.getWidth() + "x" + v.getHeight());
     }
 
     private void report(Throwable error) {
-        if (loggedFailure) return;
-        loggedFailure = true;
-        Log.w(TAG, "Unsupported renderer or hook; original SystemUI behavior retained where possible", error);
+        if (!failureLogged) {
+            failureLogged = true;
+            Log.w(TAG, "0.3 hook error; native behavior retained where possible", error);
+        }
     }
 }
