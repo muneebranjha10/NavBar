@@ -4,6 +4,7 @@ import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.animation.ArgbEvaluator;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -51,7 +52,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.4 installed NavigationHandle.setImageDrawable");
+            Log.i(TAG, "0.5 installed NavigationHandle.setImageDrawable");
             try {
                 radius = field(type, "mRadius");
                 bottom = field(type, "mBottom");
@@ -75,7 +76,7 @@ public final class NavModule extends XposedModule {
                 try { register((View) chain.getThisObject()); } catch (Throwable e) { report(e); }
                 return result;
             });
-            Log.i(TAG, "0.4 installed NavigationHintHandle.setCurrentRotation");
+            Log.i(TAG, "0.5 installed NavigationHintHandle.setCurrentRotation");
         } catch (Throwable e) { report(e); }
     }
 
@@ -194,19 +195,24 @@ public final class NavModule extends XposedModule {
             // Refresh cached canvas color immediately, even if dark intensity hasn't changed.
             android.graphics.Paint p = (android.graphics.Paint) paint.get(v);
             if (p != null) {
-                float t = field(v.getClass(), "mDarkIntensity").getFloat(v);
-                if (!Float.isNaN(t)) {
-                    int alpha = p.getAlpha();
-                    p.setColor((Integer) android.animation.ArgbEvaluator.getInstance().evaluate(Math.max(0f, Math.min(1f, t)), LIGHT, DARK));
-                    p.setAlpha(alpha);
-                }
+                // Derive the current contrast from the already-rendered native paint.
+                // Do not require an undocumented mDarkIntensity field on every firmware.
+                int oldColor = p.getColor();
+                int alpha = p.getAlpha();
+                float luminance = (0.2126f * Color.red(oldColor)
+                        + 0.7152f * Color.green(oldColor)
+                        + 0.0722f * Color.blue(oldColor)) / 255f;
+                p.setColor((Integer) new ArgbEvaluator()
+                        .evaluate(1f - luminance, LIGHT, DARK));
+                p.setAlpha(alpha);
             }
         }
+        boolean orientationChanged = s.landscape != landscape;
         s.background = bg; s.effect = effect; s.w = w; s.h = h; s.margin = m; s.offset = offset; s.landscape = landscape;
         v.invalidate();
-        if (!s.logged) {
+        if (!s.logged || orientationChanged) {
             s.logged = true;
-            Log.i(TAG, "0.4 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
+            Log.i(TAG, "0.5 APPLIED " + v.getClass().getSimpleName() + " " + w + "x" + h
                     + " bottom=" + m + " targetWidth=" + target + " landscape=" + landscape + " centerOffset=" + offset);
         }
     }
@@ -242,7 +248,7 @@ public final class NavModule extends XposedModule {
     private void report(Throwable error) {
         if (!failureLogged) {
             failureLogged = true;
-            Log.w(TAG, "0.4 hook error; native behavior retained where possible", error);
+            Log.w(TAG, "0.5 hook error; native behavior retained where possible", error);
         }
     }
 }
