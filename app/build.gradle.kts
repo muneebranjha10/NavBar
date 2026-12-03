@@ -1,13 +1,13 @@
 plugins { id("com.android.application") }
 android {
     namespace = "com.s23hype.navbar"
-    compileSdk { version = release(36) }
+    compileSdk { version = release(37) }
     defaultConfig {
         applicationId = "com.s23hype.navbar"
         minSdk = 35
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.9.1-alpha"
+        versionCode = 12
+        versionName = "0.9.2-alpha"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildTypes { debug { isMinifyEnabled = false } }
