@@ -35,7 +35,7 @@ final class NavBackdrop {
     private int token;
     private boolean pending;
     private Object listener;
-    private boolean warned;
+    private boolean warned,reportedFrame;
     private final int[] xy=new int[2];
     private final Point size=new Point();
     private final Rect requestedCrop=new Rect();
@@ -97,7 +97,7 @@ final class NavBackdrop {
     @SuppressWarnings("deprecation")
     Frame request(View owner,RectF local,PillConfig cfg){
         if(owner==null||!owner.isAttachedToWindow()||!owner.isShown()||owner.getDisplay()==null
-                ||owner.getDisplay().getDisplayId()!=0||!cfg.glass())return null;
+                ||owner.getDisplay().getDisplayId()!=0||!cfg.glass()){if(latest!=null||pending)clear();return null;}
         Context ctx=owner.getContext();
         if(keyguard==null)keyguard=ctx.getSystemService(KeyguardManager.class);
         if(power==null)power=ctx.getSystemService(PowerManager.class);
@@ -115,7 +115,7 @@ final class NavBackdrop {
             Math.max(0,(int)Math.floor(local.top+xy[1])-pad),
             Math.min(size.x,(int)Math.ceil(local.right+xy[0])+pad),
             Math.min(size.y,(int)Math.ceil(local.bottom+xy[1])+pad));
-        if(crop.isEmpty()||crop.width()>1600||crop.height()>240)return null;
+        if(crop.isEmpty()||crop.width()>1600||crop.height()>240){if(latest!=null||pending)clear();return null;}
         // Do not sample another window or the nav bar itself. Refuse capture if exclusion is unavailable.
         SurfaceControl surface;
         try{
@@ -177,6 +177,7 @@ final class NavBackdrop {
                     pending=false;listener=null;
                     latest=result==null?null:new Frame(result,crop,SystemClock.uptimeMillis());
                     if(result==null)disabledUntil=SystemClock.uptimeMillis()+1000;
+                    else if(!reportedFrame){reportedFrame=true;Log.i("S23NavBar","Live backdrop active: "+result.getWidth()+"x"+result.getHeight());}
                 });
             };
             Object localListener=adapter.listener.newInstance(callback);
